@@ -41,3 +41,4 @@ env/
 generated-reports/
 release/
 linkedin_post/
+.venv-audit/
