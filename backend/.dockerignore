@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!requirements.lock.txt
+!app/
+!app/**
+
+**/__pycache__/
+**/*.pyc
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/.env
+**/.env.*

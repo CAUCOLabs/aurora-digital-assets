@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,7 +10,11 @@ from app.schemas.audit_event import AuditEvent
 from app.schemas.review_case import ReviewCase
 
 
-DATABASE_PATH = Path(__file__).resolve().parents[2] / "data" / "aurora_demo.db"
+DATABASE_PATH = (
+    Path(os.environ["AURORA_DATA_DIR"]) / "aurora_demo.db"
+    if os.environ.get("AURORA_DATA_DIR")
+    else Path(__file__).resolve().parents[2] / "data" / "aurora_demo.db"
+)
 
 
 def get_connection() -> sqlite3.Connection:
