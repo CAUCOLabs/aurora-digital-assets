@@ -163,6 +163,61 @@ jobs:
           cache: 'false'
           timeout: '10m'
 
+      - name: Generate structured vulnerability diagnostics
+        run: |
+          trivy --version
+
+          trivy image \
+            --scanners vuln \
+            --format json \
+            --output "$RUNNER_TEMP/backend-trivy.json" \
+            aurora-backend:0.1.2-local
+
+          trivy image \
+            --scanners vuln \
+            --format json \
+            --output "$RUNNER_TEMP/frontend-trivy.json" \
+            aurora-frontend:0.1.1-local
+
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from collections import Counter
+
+          for image in ("backend", "frontend"):
+              path = Path(os.environ["RUNNER_TEMP"]) / f"{image}-trivy.json"
+              report = json.loads(path.read_text())
+
+              findings = [
+                  v
+                  for result in report["Results"]
+                  for v in (result.get("Vulnerabilities") or [])
+              ]
+
+              print(f"=== {image.upper()} ===")
+              print("Total:", len(findings))
+              print("Severity:", dict(Counter(
+                  v.get("Severity") for v in findings
+              )))
+              print("Unique vulnerability IDs:", len({
+                  v["VulnerabilityID"] for v in findings
+              }))
+
+              fixable = [v for v in findings if v.get("FixedVersion")]
+              print("Findings with fixed version:", len(fixable))
+
+              print("=== HIGH/CRITICAL WITH FIX ===")
+              for v in fixable:
+                  if v.get("Severity") in ("HIGH", "CRITICAL"):
+                      print(json.dumps(v, ensure_ascii=False))
+
+              print("=== SETUPTOOLS EVIDENCE ===")
+              for v in findings:
+                  if v.get("PkgName") == "setuptools":
+                      print(json.dumps(v, ensure_ascii=False))
+          PYTHON
+
       - name: Create isolated CI storage
         run: docker volume create aurora-backend-data
 
