@@ -223,6 +223,17 @@ jobs:
           print("SECURITY GATE PASSED: no critical findings")
           PYTHON
 
+      - name: Upload container security reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-security-reports
+          path: |
+            ${{ runner.temp }}/backend-trivy.json
+            ${{ runner.temp }}/frontend-trivy.json
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Create isolated CI storage
         run: docker volume create aurora-backend-data
 
