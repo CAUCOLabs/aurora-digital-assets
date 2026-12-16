@@ -66,3 +66,44 @@ jobs:
           "$RUNNER_TEMP/aurora-audit/bin/python" -m pip install pip==26.3.1
           "$RUNNER_TEMP/aurora-audit/bin/python" -m pip install pip-audit==2.10.1
           "$RUNNER_TEMP/aurora-audit/bin/pip-audit" --strict -r requirements.lock.txt
+
+  frontend:
+    name: Frontend validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.8.1"
+
+      - name: Set up npm
+        run: npm install --global npm@11.19.0 --ignore-scripts
+
+      - name: Runtime information
+        run: |
+          node --version
+          npm --version
+          uname -m
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=low
