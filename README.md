@@ -42,7 +42,11 @@ Current implementation includes:
 - Internal demo admin seed/reset tools
 - Global balance privacy mode
 - Bilingual English / Spanish UI foundation
-- Backend tests with pytest
+- Backend tests with unittest (204 tests validated)
+- Local Docker Compose deployment
+- Non-root frontend and backend containers
+- Persistent SQLite Docker volume
+- Container vulnerability assessment with Docker Scout
 
 The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, real Kubernetes access, real cryptographic operations, or real post-quantum cryptography.
 
@@ -88,7 +92,7 @@ Aurora Digital Assets is:
 - Not an AML or sanctions screening provider
 - Not a cybersecurity product in production
 - Not a real cloud security scanner
-- Not connected to AWS, Azure, GCP, Kubernetes, Docker, KMS, HSM, Key Vault, or any production infrastructure
+- Not connected to AWS, Azure, GCP, Kubernetes, KMS, HSM, Key Vault, or any production infrastructure
 - Not executing cryptographic key generation, signing, encryption, decryption, wallet custody, or post-quantum algorithms
 - Not claiming to be “quantum-proof”
 - Not financial, legal, tax, cybersecurity, compliance, or investment advice
@@ -402,7 +406,7 @@ container_kubernetes_hardening_failure
 → CASE-INFRA-K8S-HARDENING-FAILURE
 ```
 
-This module does not build images, scan containers, access Kubernetes clusters, run kube-bench, or perform production security validation.
+This application module remains simulated. It does not build images, scan containers, access Kubernetes clusters, run kube-bench, or perform production security validation. Local Docker deployment and external Docker Scout assessments are separate from this module.
 
 ### Cryptographic Agility Control Center
 
@@ -818,15 +822,61 @@ scripts/                 Development scripts
 
 ---
 
+## Docker Deployment
+
+Aurora Digital Assets supports a real local containerized
+deployment using Docker Compose.
+
+- React frontend served by Nginx
+- FastAPI backend on a private Docker network
+- Same-origin API access through an Nginx reverse proxy
+- Non-root containers with health checks
+- Persistent SQLite storage
+- Digest-pinned base images and locked application dependencies
+
+From the repository root:
+
+    docker volume create aurora-backend-data
+    docker compose build
+    docker compose up -d --wait --wait-timeout 120
+
+Open http://127.0.0.1:8080.
+
+### Validated Results
+
+Assessment date: 2026-12-16.
+
+| Metric | Initial | Updated |
+|---|---:|---:|
+| Backend image findings | 62 | 38 |
+| Frontend image findings | 96 | 17 |
+| Combined findings | 158 | 55 |
+| Critical findings | 14 | 0 |
+| High-severity findings | 46 | 5 |
+| Backend tests passed | 204 | 204 |
+
+Combined scanner findings decreased by approximately 65.2%.
+
+Validation was performed on Linux ARM64.
+Residual vulnerabilities remain.
+The deployment is intended for local development,
+not production banking operations.
+
+See [Docker Deployment Architecture](docs/architecture/docker-deployment.md)
+for deployment instructions, security assessment,
+validation evidence and known limitations.
+
+---
+
 ## Running Locally
 
 ### Backend
 
 ```bash
 cd backend
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.lock.txt
 uvicorn app.main:app --reload
 ```
 
@@ -840,7 +890,7 @@ http://127.0.0.1:8000
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -868,23 +918,14 @@ python3 -m compileall app
 
 ### Backend Tests
 
-The backend includes pytest tests for critical architecture flows.
-
-Install test dependency inside the backend virtual environment if needed:
-
-```bash
-cd backend
-source .venv/bin/activate
-python3 -m pip install pytest
-```
+The backend includes 204 unittest tests validated inside
+the local Linux ARM64 container.
 
 Run tests:
 
-```bash
-cd backend
-source .venv/bin/activate
-python3 -m pytest
-```
+    cd backend
+    source .venv/bin/activate
+    python -m unittest discover -s tests
 
 Current test coverage includes:
 
@@ -1037,7 +1078,7 @@ Aurora Digital Assets currently does not include:
 - Real wallet risk scoring
 - Real cloud infrastructure scanning
 - Real Kubernetes cluster access
-- Real Docker image scanning
+- Integrated runtime container security scanning
 - Real KMS/HSM/Key Vault integration
 - Real cryptographic operations
 - Real post-quantum algorithms

@@ -4,11 +4,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY requirements.lock.txt .
 
-RUN python -m pip install pip==26.3.1 \
+RUN python -m pip install pip==26.3.1 setuptools==84.1.0 \
     && python -m pip install -r requirements.lock.txt \
     && python -m pip check
 
