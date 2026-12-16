@@ -458,6 +458,46 @@ jobs:
           echo "PASS: Kubernetes containers run as non-root"
           echo "KUBERNETES DEPLOYMENT PASSED"
 
+      - name: Verify Kubernetes HTTP connectivity
+        run: |
+          set -euo pipefail
+
+          kubectl --context kind-aurora-ci -n aurora port-forward \
+            --address 127.0.0.1 service/frontend 18080:8080 \
+            > "$RUNNER_TEMP/kubernetes-port-forward.log" 2>&1 &
+
+          PF_PID=$!
+          trap 'kill "$PF_PID" 2>/dev/null || true' EXIT
+
+          curl --fail --silent --show-error \
+            --retry 15 --retry-delay 2 --retry-connrefused \
+            --max-time 5 http://127.0.0.1:18080/healthz
+
+          python3 - <<'PYTHON'
+          import json
+          import urllib.request
+
+          base = "http://127.0.0.1:18080"
+
+          for endpoint in ("/api/health", "/api/accounts"):
+              with urllib.request.urlopen(
+                  base + endpoint, timeout=10
+              ) as response:
+                  if response.status != 200:
+                      raise SystemExit(f"ERROR: {endpoint}")
+
+                  payload = json.load(response)
+
+                  if not isinstance(payload, (dict, list)) or not payload:
+                      raise SystemExit(
+                          f"ERROR: invalid response from {endpoint}"
+                      )
+
+                  print(f"PASS: {endpoint} HTTP 200, valid JSON")
+          PYTHON
+
+          echo "KUBERNETES HTTP CONNECTIVITY PASSED"
+
       - name: Collect Kubernetes diagnostics
         if: always()
         run: |
