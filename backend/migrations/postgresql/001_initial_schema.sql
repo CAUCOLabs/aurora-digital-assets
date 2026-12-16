@@ -3,8 +3,6 @@
 -- Execute as aurora_migrator.
 -- Required schemas: core, evidence.
 
-BEGIN;
-
 CREATE TABLE core.audit_events (
     event_id TEXT PRIMARY KEY,
     timestamp TEXT NOT NULL,
@@ -137,5 +135,3 @@ VALUES (
     '2026-01-01T00:00:00+00:00'
 )
 ON CONFLICT DO NOTHING;
-
-COMMIT;
