@@ -47,8 +47,12 @@ Current implementation includes:
 - Non-root frontend and backend containers
 - Persistent SQLite Docker volume
 - Container vulnerability assessment with Docker Scout
+- Local Kubernetes deployment using Kind and Kustomize
+- Kubernetes Pod Security Admission (Restricted v1.37)
+- Persistent Volume Claim with verified pod replacement persistence
+- Validated Kubernetes Service networking and health probes
 
-The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, real Kubernetes access, real cryptographic operations, or real post-quantum cryptography.
+The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, application-level Kubernetes cluster scanning, real cryptographic operations, or real post-quantum cryptography.
 
 ---
 
@@ -92,7 +96,7 @@ Aurora Digital Assets is:
 - Not an AML or sanctions screening provider
 - Not a cybersecurity product in production
 - Not a real cloud security scanner
-- Not connected to AWS, Azure, GCP, Kubernetes, KMS, HSM, Key Vault, or any production infrastructure
+- Not connected to AWS, Azure, GCP, managed Kubernetes services, KMS, HSM, Key Vault, or any production infrastructure
 - Not executing cryptographic key generation, signing, encryption, decryption, wallet custody, or post-quantum algorithms
 - Not claiming to be “quantum-proof”
 - Not financial, legal, tax, cybersecurity, compliance, or investment advice
@@ -406,7 +410,7 @@ container_kubernetes_hardening_failure
 → CASE-INFRA-K8S-HARDENING-FAILURE
 ```
 
-This application module remains simulated. It does not build images, scan containers, access Kubernetes clusters, run kube-bench, or perform production security validation. Local Docker deployment and external Docker Scout assessments are separate from this module.
+This application module remains simulated. It does not build images, scan containers, access Kubernetes clusters, run kube-bench, or perform production security validation. Local Docker and Kubernetes deployments, together with external Docker Scout assessments, are separate from this module.
 
 ### Cryptographic Agility Control Center
 
@@ -868,6 +872,46 @@ validation evidence and known limitations.
 
 ---
 
+## Kubernetes Deployment
+
+Aurora Digital Assets supports a real local Kubernetes deployment
+using Kind and Kustomize.
+
+Implemented infrastructure:
+
+- Dedicated Kubernetes namespace
+- Separate frontend and backend Deployments
+- Internal ClusterIP Services
+- Persistent SQLite storage through a ReadWriteOnce PVC
+- Non-root execution and restricted container security contexts
+- Startup, readiness and liveness probes
+- CPU and memory requests and limits
+- Pod Security Admission: Restricted v1.37
+- Declarative resource management with Kustomize
+
+### Validated Results
+
+| Validation | Result |
+|---|---|
+| Backend and frontend deployment | PASS |
+| Internal DNS and Service connectivity | PASS |
+| Nginx reverse proxy | PASS |
+| Persistent storage after pod replacement | PASS |
+| SQLite integrity checks | PASS |
+| Browser access and simulated authentication | PASS |
+| Restricted security policy negative test | PASS |
+| Kustomize and server-side validation | PASS |
+
+Validated locally on ARM64 with Kubernetes 1.37.0.
+
+The deployment uses node-local storage and is not intended
+for production. Database permission hardening is partial
+and currently requires manual intervention.
+
+See [Kubernetes Deployment Architecture](docs/architecture/kubernetes-deployment.md)
+for deployment instructions, security controls, validation
+results and known limitations.
+
 ## Running Locally
 
 ### Backend
@@ -1077,7 +1121,9 @@ Aurora Digital Assets currently does not include:
 - Real sanctions screening
 - Real wallet risk scoring
 - Real cloud infrastructure scanning
-- Real Kubernetes cluster access
+- Application-level Kubernetes cluster scanning
+- Managed cloud Kubernetes deployment
+- Production-grade persistent storage and high availability
 - Integrated runtime container security scanning
 - Real KMS/HSM/Key Vault integration
 - Real cryptographic operations
