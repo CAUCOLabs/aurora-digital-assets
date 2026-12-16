@@ -51,6 +51,12 @@ Current implementation includes:
 - Kubernetes Pod Security Admission (Restricted v1.37)
 - Persistent Volume Claim with verified pod replacement persistence
 - Validated Kubernetes Service networking and health probes
+- Automated GitHub Actions continuous integration
+- Backend and frontend dependency vulnerability audits
+- Trivy container scanning with a critical vulnerability gate
+- Automated Docker and Kubernetes integration tests
+- Verified database persistence across container and pod replacement
+- Downloadable container security reports
 
 The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, application-level Kubernetes cluster scanning, real cryptographic operations, or real post-quantum cryptography.
 
@@ -815,10 +821,12 @@ The demo admin tool is not production administration. It has no production authe
 ## Repository Structure
 
 ```text
+.github/workflows/       GitHub Actions CI pipeline
 agents/                  Development guidance for coding assistants
 backend/                 FastAPI backend, services, schemas, SQLite persistence, tests
 docs/                    Product, architecture, compliance notes, screenshots
 frontend/                React/Vite banking portal frontend
+infra/kubernetes/        Kubernetes manifests and Kustomize configuration
 mock-data/               Legacy/local mock data used as fallback or reference
 prototypes/              Wireframes and demo scenarios
 scripts/                 Development scripts
@@ -911,6 +919,62 @@ and currently requires manual intervention.
 See [Kubernetes Deployment Architecture](docs/architecture/kubernetes-deployment.md)
 for deployment instructions, security controls, validation
 results and known limitations.
+
+## Continuous Integration
+
+Aurora Digital Assets implements an automated GitHub Actions
+CI pipeline validated on Linux AMD64.
+
+The pipeline includes three jobs:
+
+- Backend validation: 204 unittest tests, dependency consistency
+  checks and pip-audit.
+- Frontend validation: ESLint, TypeScript compilation,
+  Vite production build and npm audit.
+- Docker and Kubernetes integration: image builds, Trivy scanning,
+  security policy enforcement, deployment, connectivity and
+  persistent database verification.
+
+Backend and frontend validation run in parallel.
+The integration job requires both jobs to succeed.
+
+### Validated Results
+
+Validation date: 2026-12-16.
+
+| Validation | Result |
+|---|---|
+| Backend tests (204) | PASS |
+| Backend dependency audit | PASS |
+| Frontend lint and production build | PASS |
+| Frontend dependency audit | PASS |
+| Container critical vulnerability gate | PASS |
+| Security report artifact upload/download | PASS |
+| Docker HTTP and non-root execution | PASS |
+| Docker database persistence | PASS |
+| Ephemeral Kubernetes deployment | PASS |
+| Kubernetes HTTP connectivity | PASS |
+| Kubernetes Restricted security enforcement | PASS |
+| Kubernetes database persistence | PASS |
+
+Reference execution:
+
+[GitHub Actions Run 49759279304](https://github.com/CAUCOLabs/aurora-digital-assets/actions/runs/49759279304)
+
+Container vulnerability reports are retained as workflow artifacts
+for 30 days.
+
+The container security gate blocks critical findings.
+Residual high, medium, low and unknown findings remain visible.
+
+This is continuous integration, not continuous deployment.
+No production or managed cloud environment is deployed.
+
+See [Continuous Integration Architecture](docs/architecture/ci-pipeline.md)
+for workflow configuration, security policy, validation evidence
+and known limitations.
+
+---
 
 ## Running Locally
 
@@ -1125,6 +1189,10 @@ Aurora Digital Assets currently does not include:
 - Managed cloud Kubernetes deployment
 - Production-grade persistent storage and high availability
 - Integrated runtime container security scanning
+- Continuous deployment to production
+- External container registry publishing and image signing
+- Blocking policy for high-severity container vulnerabilities
+- Full browser-based end-to-end and accessibility testing
 - Real KMS/HSM/Key Vault integration
 - Real cryptographic operations
 - Real post-quantum algorithms
