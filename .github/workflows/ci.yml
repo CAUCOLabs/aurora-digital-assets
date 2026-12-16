@@ -531,6 +531,124 @@ jobs:
           echo "PASS: privileged pod rejected by Pod Security Admission"
           echo "KUBERNETES SECURITY ENFORCEMENT PASSED"
 
+      - name: Verify Kubernetes database persistence
+        run: |
+          set -euo pipefail
+
+          K=(kubectl --context kind-aurora-ci -n aurora)
+
+          BEFORE=$("${K[@]}" get pods -l app=aurora-backend \
+            -o jsonpath='{.items[0].metadata.uid}')
+
+          PVC_BEFORE=$("${K[@]}" get pvc aurora-backend-data \
+            -o jsonpath='{.metadata.uid}')
+
+          PV_BEFORE=$("${K[@]}" get pvc aurora-backend-data \
+            -o jsonpath='{.spec.volumeName}')
+
+          TOKEN=$(python3 -c 'import uuid; print(uuid.uuid4())')
+
+          test -n "$BEFORE"
+          test -n "$PVC_BEFORE"
+          test -n "$PV_BEFORE"
+
+          echo "Original pod UID: $BEFORE"
+          echo "Original PVC UID: $PVC_BEFORE"
+          echo "Persistent volume: $PV_BEFORE"
+          echo "Persistence token: $TOKEN"
+
+          "${K[@]}" exec -i deployment/aurora-backend -- \
+            python - "$TOKEN" <<'PYTHON'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          token = sys.argv[1]
+
+          for name in ("aurora.db", "aurora_demo.db"):
+              path = Path("/app/data") / name
+
+              if not path.is_file():
+                  raise SystemExit(f"ERROR: missing database {path}")
+
+              with sqlite3.connect(path) as db:
+                  db.execute(
+                      "CREATE TABLE ci_k8s_persistence_probe "
+                      "(token TEXT PRIMARY KEY)"
+                  )
+                  db.execute(
+                      "INSERT INTO ci_k8s_persistence_probe VALUES (?)",
+                      (token,),
+                  )
+
+              print(f"PASS: token stored in {name}")
+          PYTHON
+
+          "${K[@]}" rollout restart deployment/aurora-backend
+
+          "${K[@]}" rollout status deployment/aurora-backend \
+            --timeout=180s
+
+          AFTER=$("${K[@]}" get pods -l app=aurora-backend \
+            -o jsonpath='{.items[0].metadata.uid}')
+
+          PVC_AFTER=$("${K[@]}" get pvc aurora-backend-data \
+            -o jsonpath='{.metadata.uid}')
+
+          PV_AFTER=$("${K[@]}" get pvc aurora-backend-data \
+            -o jsonpath='{.spec.volumeName}')
+
+          test -n "$AFTER"
+          test "$BEFORE" != "$AFTER"
+          test "$PVC_BEFORE" = "$PVC_AFTER"
+          test "$PV_BEFORE" = "$PV_AFTER"
+
+          echo "Replacement pod UID: $AFTER"
+          echo "PASS: pod replaced, PVC and PV unchanged"
+
+          "${K[@]}" exec -i deployment/aurora-backend -- \
+            python - "$TOKEN" <<'PYTHON'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          token = sys.argv[1]
+
+          for name in ("aurora.db", "aurora_demo.db"):
+              path = Path("/app/data") / name
+
+              if not path.is_file():
+                  raise SystemExit(f"ERROR: missing database {path}")
+
+              with sqlite3.connect(path) as db:
+                  rows = db.execute(
+                      "SELECT token FROM ci_k8s_persistence_probe"
+                  ).fetchall()
+
+                  if rows != [(token,)]:
+                      raise SystemExit(f"ERROR: persistence failed in {name}")
+
+                  integrity = db.execute(
+                      "PRAGMA integrity_check"
+                  ).fetchall()
+
+                  if integrity != [("ok",)]:
+                      raise SystemExit(f"ERROR: integrity failed in {name}")
+
+                  db.execute("DROP TABLE ci_k8s_persistence_probe")
+
+              print(f"PASS: token preserved and integrity verified in {name}")
+          PYTHON
+
+          "${K[@]}" exec deployment/aurora-frontend -- \
+            wget -q -O /dev/null http://127.0.0.1:8080/api/health
+
+          "${K[@]}" exec deployment/aurora-frontend -- \
+            wget -q -O /dev/null http://127.0.0.1:8080/api/accounts
+
+          echo "PASS: application connectivity restored"
+          echo "KUBERNETES DATABASE PERSISTENCE PASSED"
+
       - name: Collect Kubernetes diagnostics
         if: always()
         run: |
