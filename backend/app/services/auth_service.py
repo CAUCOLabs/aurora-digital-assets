@@ -2,7 +2,10 @@ from datetime import datetime, timedelta, timezone
 from sqlite3 import Row
 from uuid import uuid4
 
-from app.db.database import get_connection
+import os
+
+from app.db.database import get_connection as get_sqlite_connection
+from app.db.postgresql import get_connection as get_postgresql_connection
 from app.schemas.auth import (
     AuthCustomerInfo,
     BankLoginRequest,
@@ -13,17 +16,47 @@ from app.schemas.auth import (
 )
 
 
+def _auth_backend() -> str:
+    backend = os.environ.get("AURORA_AUTH_BACKEND", "sqlite")
+
+    if backend not in ("sqlite", "postgresql"):
+        raise RuntimeError("Invalid AURORA_AUTH_BACKEND")
+
+    return backend
+
+
+def _get_auth_connection():
+    if _auth_backend() == "postgresql":
+        return get_postgresql_connection()
+
+    return get_sqlite_connection()
+
+
+def _auth_sql(sql: str) -> str:
+    if _auth_backend() == "sqlite":
+        return sql
+
+    for table in (
+        "bank_customers",
+        "auth_challenges",
+        "bank_sessions",
+    ):
+        sql = sql.replace(table, f"core.{table}")
+
+    return sql.replace("?", "%s")
+
+
 class AuthService:
     """Implements simulated banking access challenges and sessions."""
 
     def login(self, request: BankLoginRequest) -> BankLoginResponse:
-        with get_connection() as connection:
+        with _get_auth_connection() as connection:
             customer = connection.execute(
-                """
+                _auth_sql("""
                 SELECT customer_id, name, account_id, relationship_status
                 FROM bank_customers
                 WHERE bank_user_id = ? AND pin = ?
-                """,
+                """),
                 (request.bank_user_id, request.pin),
             ).fetchone()
 
@@ -37,7 +70,7 @@ class AuthService:
             challenge_id = f"CHALLENGE-{uuid4().hex}"
             created_at = datetime.now(timezone.utc)
             connection.execute(
-                """
+                _auth_sql("""
                 INSERT INTO auth_challenges (
                     challenge_id,
                     customer_id,
@@ -46,7 +79,7 @@ class AuthService:
                     expires_at
                 )
                 VALUES (?, ?, ?, ?, ?)
-                """,
+                """),
                 (
                     challenge_id,
                     customer["customer_id"],
@@ -68,9 +101,9 @@ class AuthService:
         challenge_id: str,
         approved: bool,
     ) -> MobileApprovalResponse:
-        with get_connection() as connection:
+        with _get_auth_connection() as connection:
             challenge = connection.execute(
-                """
+                _auth_sql("""
                 SELECT
                     challenge.challenge_id,
                     challenge.customer_id,
@@ -83,7 +116,11 @@ class AuthService:
                 JOIN bank_customers AS customer
                     ON customer.customer_id = challenge.customer_id
                 WHERE challenge.challenge_id = ?
-                """,
+                """ + (
+                    " FOR UPDATE OF challenge"
+                    if _auth_backend() == "postgresql"
+                    else ""
+                )),
                 (challenge_id,),
             ).fetchone()
 
@@ -97,11 +134,11 @@ class AuthService:
 
             if not approved:
                 connection.execute(
-                    """
+                    _auth_sql("""
                     UPDATE auth_challenges
                     SET status = ?
                     WHERE challenge_id = ?
-                    """,
+                    """),
                     ("rejected", challenge_id),
                 )
                 return MobileApprovalResponse(
@@ -113,17 +150,17 @@ class AuthService:
                 )
 
             connection.execute(
-                """
+                _auth_sql("""
                 UPDATE auth_challenges
                 SET status = ?
                 WHERE challenge_id = ?
-                """,
+                """),
                 ("approved", challenge_id),
             )
             session_id = f"SESSION-{uuid4().hex}"
             created_at = datetime.now(timezone.utc)
             connection.execute(
-                """
+                _auth_sql("""
                 INSERT INTO bank_sessions (
                     session_id,
                     customer_id,
@@ -132,7 +169,7 @@ class AuthService:
                     expires_at
                 )
                 VALUES (?, ?, ?, ?, ?)
-                """,
+                """),
                 (
                     session_id,
                     challenge["customer_id"],
@@ -151,9 +188,9 @@ class AuthService:
         )
 
     def get_session(self, session_id: str) -> BankSessionResponse:
-        with get_connection() as connection:
+        with _get_auth_connection() as connection:
             session = connection.execute(
-                """
+                _auth_sql("""
                 SELECT
                     session.status,
                     session.expires_at,
@@ -165,7 +202,7 @@ class AuthService:
                 JOIN bank_customers AS customer
                     ON customer.customer_id = session.customer_id
                 WHERE session.session_id = ?
-                """,
+                """),
                 (session_id,),
             ).fetchone()
 
@@ -181,13 +218,13 @@ class AuthService:
         )
 
     def logout(self, session_id: str) -> LogoutResponse:
-        with get_connection() as connection:
+        with _get_auth_connection() as connection:
             connection.execute(
-                """
+                _auth_sql("""
                 UPDATE bank_sessions
                 SET status = ?
                 WHERE session_id = ?
-                """,
+                """),
                 ("logged_out", session_id),
             )
 

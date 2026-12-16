@@ -3,6 +3,7 @@ import json
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.db import database
 from app.storage import sqlite_store
@@ -35,15 +36,17 @@ async def _request_json(
     response_status = 500
     response_body = bytearray()
 
+    target = urlsplit(path)
+
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
         "http_version": "1.1",
         "method": method,
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
+        "path": target.path,
+        "raw_path": target.path.encode("ascii"),
+        "query_string": target.query.encode("ascii"),
         "headers": [
             (b"host", b"testserver"),
             (b"content-type", b"application/json"),
