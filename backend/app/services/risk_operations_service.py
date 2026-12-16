@@ -8,6 +8,9 @@ from app.schemas.risk_operations import (
     UnifiedTimelineEvent,
 )
 from app.services.audit_service import audit_service
+from psycopg import Connection
+from app.db.postgresql import get_connection as get_postgresql_connection
+from app.services.review_case_service import _review_backend
 from app.services.review_case_service import review_case_service
 
 
@@ -676,6 +679,31 @@ class RiskOperationsService:
         reviewer_id: str,
         priority: str,
     ) -> RiskOperationsReviewCaseResponse | None:
+        arguments = {
+            "action_id": action_id,
+            "reviewer_id": reviewer_id,
+            "priority": priority,
+        }
+
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                response = self._create_review_case(
+                    **arguments,
+                    connection=connection,
+                )
+
+            return response
+
+        return self._create_review_case(**arguments)
+
+    def _create_review_case(
+        self,
+        *,
+        action_id: str,
+        reviewer_id: str,
+        priority: str,
+        connection: Connection | None = None,
+    ) -> RiskOperationsReviewCaseResponse | None:
         action = self._find_action(action_id)
         if action is None:
             return None
@@ -690,6 +718,7 @@ class RiskOperationsService:
             f"{action.summary} Required action: {action.required_action}"
         )
         review_case = review_case_service.create_risk_operations_case(
+            connection=connection,
             title=case_title,
             summary=action.summary,
             required_action=action.required_action,
@@ -700,8 +729,16 @@ class RiskOperationsService:
             priority=priority,
             risk_type=action.risk_type,
         )
+        audit_event_id = f"AUD-RISK-{action.action_id}"
+
+        if connection is not None:
+            audit_event_id = (
+                f"{audit_event_id}-{review_case.case_id}"
+            )
+
         audit_event = audit_service.create_audit_event_from_sensitive_action(
-            event_id=f"AUD-RISK-{action.action_id}",
+            connection=connection,
+            event_id=audit_event_id,
             actor_id=reviewer_id,
             actor_type="staff",
             source_module="risk_operations",
@@ -721,6 +758,7 @@ class RiskOperationsService:
         )
         review_case_service.persist_case_trace(
             review_case,
+            connection=connection,
             source_module="risk_operations",
             source_id=action.source_id,
             source_action_id=action.action_id,

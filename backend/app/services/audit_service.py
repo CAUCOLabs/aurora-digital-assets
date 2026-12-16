@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from sqlite3 import Row
 from typing import Any
 
+from psycopg import Connection
+
 from app.db.database import get_connection
 from app.db.postgresql import (
     get_connection as get_postgresql_connection,
@@ -148,6 +150,29 @@ def _audit_backend() -> str:
 class AuditService:
     """Audit log for deterministic prototype events."""
 
+    @staticmethod
+    def _validate_external_connection(
+        connection: Connection | None,
+        backend: str,
+    ) -> None:
+        if connection is None:
+            return
+
+        if backend != "postgresql":
+            raise RuntimeError(
+                "External audit transactions require PostgreSQL"
+            )
+
+        if connection.closed:
+            raise RuntimeError(
+                "External audit connection is closed"
+            )
+
+        if connection.autocommit:
+            raise RuntimeError(
+                "External audit connection requires a transaction"
+            )
+
     def record_event(
         self,
         module: str,
@@ -158,12 +183,17 @@ class AuditService:
         reasons: list[str] | None = None,
         case_id: str | None = None,
         user_message: str | None = None,
+        *,
+        connection: Connection | None = None,
     ) -> AuditEvent:
-        if _audit_backend() == "postgresql":
-            with get_postgresql_connection() as connection:
+        backend = _audit_backend()
+        self._validate_external_connection(connection, backend)
+
+        if backend == "postgresql":
+            def write_event(active_connection: Connection) -> AuditEvent:
                 event = AuditEvent(
                     event_id=postgresql_audit_store.next_event_id(
-                        connection
+                        active_connection
                     ),
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     module=module,
@@ -177,10 +207,17 @@ class AuditService:
                 )
 
                 postgresql_audit_store.write_event(
-                    connection,
+                    active_connection,
                     event,
                     replace=False,
                 )
+                return event
+
+            if connection is not None:
+                return write_event(connection)
+
+            with get_postgresql_connection() as owned_connection:
+                event = write_event(owned_connection)
 
             event.persisted = True
             return event
@@ -220,8 +257,10 @@ class AuditService:
         evidence_reference: str | None = None,
         review_case_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        connection: Connection | None = None,
     ) -> AuditEvent:
         backend = _audit_backend()
+        self._validate_external_connection(connection, backend)
 
         if backend == "postgresql":
             if event_id.startswith(
@@ -263,9 +302,16 @@ class AuditService:
             metadata=metadata or {},
         )
         if backend == "postgresql":
-            with get_postgresql_connection() as connection:
+            if connection is not None:
                 postgresql_audit_store.write_event(
                     connection,
+                    event,
+                )
+                return event
+
+            with get_postgresql_connection() as owned_connection:
+                postgresql_audit_store.write_event(
+                    owned_connection,
                     event,
                 )
 

@@ -1,4 +1,7 @@
 from fastapi import APIRouter, HTTPException
+from psycopg import Connection
+
+from app.db.postgresql import get_connection as get_postgresql_connection
 
 from app.schemas.review_case import (
     CreateReviewCaseFromEvidencePackageRequest,
@@ -15,6 +18,8 @@ from app.schemas.review_case import (
 from app.services.audit_service import audit_service
 from app.services.review_case_service import (
     REVIEW_DECISION_STATUSES,
+    EvidenceReviewConflictError,
+    _review_backend,
     review_case_service,
 )
 
@@ -39,13 +44,19 @@ def list_persisted_review_cases() -> list[ReviewCase]:
 def create_review_case_from_evidence_package(
     request: CreateReviewCaseFromEvidencePackageRequest,
 ) -> CreateReviewCaseFromEvidencePackageResponse:
-    return review_case_service.create_from_evidence_package(
-        package_id=request.package_id,
-        source_audit_event_id=request.source_audit_event_id,
-        correlation_id=request.correlation_id,
-        reviewer_id=request.reviewer_id,
-        priority=request.priority,
-    )
+    try:
+        return review_case_service.create_from_evidence_package(
+            package_id=request.package_id,
+            source_audit_event_id=request.source_audit_event_id,
+            correlation_id=request.correlation_id,
+            reviewer_id=request.reviewer_id,
+            priority=request.priority,
+        )
+    except EvidenceReviewConflictError as error:
+        raise HTTPException(
+            status_code=409,
+            detail=str(error),
+        ) from error
 
 
 @router.get("/{case_id}", response_model=ReviewCase)
@@ -119,19 +130,41 @@ def record_review_case_decision(
     if request.decision not in REVIEW_DECISION_STATUSES:
         raise HTTPException(status_code=400, detail="Unsupported reviewer decision.")
 
+    if _review_backend() == "postgresql":
+        with get_postgresql_connection() as connection:
+            review_case = _record_review_case_decision(
+                case_id,
+                request,
+                connection=connection,
+            )
+
+        review_case.persisted = True
+        return review_case
+
+    return _record_review_case_decision(case_id, request)
+
+
+def _record_review_case_decision(
+    case_id: str,
+    request: ReviewCaseDecisionRequest,
+    *,
+    connection: Connection | None = None,
+) -> ReviewCase:
     review_case = review_case_service.record_decision(
         case_id=case_id,
         decision=request.decision,
         notes=request.notes,
+        connection=connection,
     )
     if review_case is None:
         raise HTTPException(status_code=404, detail="Review case not found.")
 
     audit_service.record_event(
+        connection=connection,
         module="review_cases",
         action_type="reviewer_decision_recorded",
         status=review_case.status,
-        case_id=case_id,
+        case_id=review_case.case_id,
         user_message="Reviewer decision recorded.",
     )
     return review_case

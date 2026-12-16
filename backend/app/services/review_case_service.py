@@ -1,8 +1,15 @@
 import json
+import os
 from datetime import datetime, timezone
 from sqlite3 import Row
 
+from psycopg import Connection
+
 from app.db.database import get_connection
+from app.db.postgresql import (
+    get_connection as get_postgresql_connection,
+)
+from app.storage import postgresql_review_store
 from app.schemas.buy_sell import BuySellEvaluateRequest, BuySellEvaluateResponse
 from app.schemas.payment import (
     DigitalAssetPaymentEvaluateRequest,
@@ -769,8 +776,96 @@ AGENT_ACTION_TRACEABILITY_SUMMARY = (
 )
 
 
+def _review_backend() -> str:
+    backend = os.environ.get(
+        "AURORA_REVIEW_BACKEND",
+        "sqlite",
+    ).strip().lower()
+
+    if backend not in {"sqlite", "postgresql"}:
+        raise RuntimeError(
+            f"Unsupported review backend: {backend}"
+        )
+
+    return backend
+
+
+class EvidenceReviewConflictError(ValueError):
+    """Conflicting creation request for an existing review case."""
+
+
 class ReviewCaseService:
-    """SQLite-backed case store for simulated compliance review workflows."""
+    """Case store for simulated compliance review workflows."""
+
+    def _create_generated_case(
+        self,
+        *,
+        connection: Connection | None = None,
+        **fields,
+    ) -> ReviewCase:
+        backend = _review_backend()
+
+        if connection is not None:
+            if backend != "postgresql":
+                raise RuntimeError(
+                    "External review transactions require PostgreSQL"
+                )
+
+            if connection.closed:
+                raise RuntimeError(
+                    "External review connection is closed"
+                )
+
+            if connection.autocommit:
+                raise RuntimeError(
+                    "External review connection requires a transaction"
+                )
+
+        if backend == "postgresql":
+            def write_generated_case(
+                active_connection: Connection,
+            ) -> ReviewCase:
+                case_id = postgresql_review_store.next_case_id(
+                    active_connection
+                )
+
+                postgresql_review_store.lock_case(
+                    active_connection,
+                    case_id,
+                )
+
+                case = ReviewCase(
+                    case_id=case_id,
+                    **fields,
+                )
+
+                postgresql_review_store.write_case(
+                    active_connection,
+                    case,
+                )
+
+                case.metadata = (
+                    postgresql_review_store.build_case_metadata(case)
+                )
+
+                return case
+
+            if connection is not None:
+                return write_generated_case(connection)
+
+            with get_postgresql_connection() as owned_connection:
+                case = write_generated_case(owned_connection)
+
+            case.persisted = True
+            return case
+
+        case = ReviewCase(
+            case_id=self._next_case_id(),
+            **fields,
+        )
+
+        self._insert_case(case)
+        return case
 
     def create_withdrawal_case(
         self,
@@ -778,8 +873,7 @@ class ReviewCaseService:
         decision: RiskDecisionResponse,
     ) -> ReviewCase:
         asset = request.asset.strip().upper()
-        case = ReviewCase(
-            case_id=self._next_case_id(),
+        return self._create_generated_case(
             created_at=datetime.now(timezone.utc).isoformat(),
             case_type=decision.case_type or "external_withdrawal_review",
             title=f"External {asset} withdrawal",
@@ -794,8 +888,6 @@ class ReviewCaseService:
             destination_address=request.destination_address.strip(),
             wallet_type=request.wallet_type.strip(),
         )
-        self._insert_case(case)
-        return case
 
     def create_digital_asset_payment_case(
         self,
@@ -803,8 +895,7 @@ class ReviewCaseService:
         decision: DigitalAssetPaymentEvaluateResponse,
     ) -> ReviewCase:
         asset = request.payment_asset.strip().upper()
-        case = ReviewCase(
-            case_id=self._next_case_id(),
+        return self._create_generated_case(
             created_at=datetime.now(timezone.utc).isoformat(),
             case_type=decision.case_type or "digital_asset_payment_review",
             title="Digital asset invoice payment",
@@ -819,8 +910,6 @@ class ReviewCaseService:
             destination_address=request.recipient_name.strip(),
             wallet_type="verified_business_recipient",
         )
-        self._insert_case(case)
-        return case
 
     def create_buy_sell_case(
         self,
@@ -829,8 +918,7 @@ class ReviewCaseService:
     ) -> ReviewCase:
         asset = request.asset.strip().upper()
         gross_eur = decision.estimate.gross_eur if decision.estimate else 0.0
-        case = ReviewCase(
-            case_id=self._next_case_id(),
+        return self._create_generated_case(
             created_at=datetime.now(timezone.utc).isoformat(),
             case_type=decision.case_type or "buy_sell_review",
             title="Digital asset buy/sell review",
@@ -845,8 +933,6 @@ class ReviewCaseService:
             destination_address="Aurora Digital Assets Wallet",
             wallet_type="internal_custodial_wallet_concept",
         )
-        self._insert_case(case)
-        return case
 
     def create_risk_operations_case(
         self,
@@ -860,6 +946,7 @@ class ReviewCaseService:
         reviewer_id: str,
         priority: str,
         risk_type: str,
+        connection: Connection | None = None,
     ) -> ReviewCase:
         reasons = [
             summary,
@@ -872,8 +959,8 @@ class ReviewCaseService:
                 "Missing evidence: " + ", ".join(missing_evidence)
             )
 
-        case = ReviewCase(
-            case_id=self._next_case_id(),
+        return self._create_generated_case(
+            connection=connection,
             created_at=datetime.now(timezone.utc).isoformat(),
             case_type="risk_operations_review",
             title=title,
@@ -888,8 +975,6 @@ class ReviewCaseService:
             destination_address=source_id,
             wallet_type=risk_type,
         )
-        self._insert_case(case)
-        return case
 
     def create_from_evidence_package(
         self,
@@ -899,6 +984,35 @@ class ReviewCaseService:
         correlation_id: str,
         reviewer_id: str,
         priority: str,
+    ) -> CreateReviewCaseFromEvidencePackageResponse:
+        arguments = {
+            "package_id": package_id,
+            "source_audit_event_id": source_audit_event_id,
+            "correlation_id": correlation_id,
+            "reviewer_id": reviewer_id,
+            "priority": priority,
+        }
+
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                response = self._create_from_evidence_package(
+                    **arguments,
+                    connection=connection,
+                )
+
+            return response
+
+        return self._create_from_evidence_package(**arguments)
+
+    def _create_from_evidence_package(
+        self,
+        *,
+        package_id: str,
+        source_audit_event_id: str,
+        correlation_id: str,
+        reviewer_id: str,
+        priority: str,
+        connection: Connection | None = None,
     ) -> CreateReviewCaseFromEvidencePackageResponse:
         normalized_package_id = package_id.strip().upper()
         normalized_audit_event_id = source_audit_event_id.strip().upper()
@@ -1172,9 +1286,126 @@ class ReviewCaseService:
             destination_address=normalized_package_id,
             wallet_type="infrastructure_security_evidence_package",
         )
-        self._insert_case(case)
+        existing_case = None
+
+        if connection is not None:
+            postgresql_review_store.lock_case(
+                connection,
+                case_id,
+            )
+
+            existing_case = (
+                postgresql_review_store.get_persisted_case(
+                    connection,
+                    case_id,
+                )
+                or postgresql_review_store.get_core_case(
+                    connection,
+                    case_id,
+                )
+            )
+
+            if existing_case is not None:
+                previous_response = existing_case.metadata.get(
+                    "evidence_creation_response"
+                )
+
+                if previous_response is not None:
+                    original = (
+                        CreateReviewCaseFromEvidencePackageResponse
+                        .model_validate(previous_response)
+                    )
+
+                    if (
+                        original.source_package_id
+                        != normalized_package_id
+                        or original.source_audit_event_id
+                        != normalized_audit_event_id
+                        or original.correlation_id
+                        != normalized_correlation_id
+                        or original.priority
+                        != normalized_priority
+                    ):
+                        raise EvidenceReviewConflictError(
+                            "Conflicting evidence review creation request"
+                        )
+
+                    return original.model_copy(
+                        update={
+                            "status": existing_case.status,
+                            "linked_audit_events": (
+                                self._linked_audit_events(
+                                    existing_case
+                                )
+                            ),
+                            "linked_evidence_packages": (
+                                self._linked_evidence_packages(
+                                    existing_case
+                                )
+                            ),
+                            "audit_event_created": False,
+                        }
+                    )
+
+                if (
+                    existing_case.action_type
+                    != "review_case_lifecycle_prepared"
+                ):
+                    raise EvidenceReviewConflictError(
+                        "Existing review case cannot be overwritten"
+                    )
+
+                for field, expected in (
+                    ("source_package_id", normalized_package_id),
+                    (
+                        "source_audit_event_id",
+                        normalized_audit_event_id,
+                    ),
+                ):
+                    previous = existing_case.metadata.get(field)
+
+                    if previous is not None and previous != expected:
+                        raise EvidenceReviewConflictError(
+                            "Conflicting preliminary review case origin"
+                        )
+
+                if (
+                    existing_case.correlation_id
+                    and existing_case.correlation_id
+                    != normalized_correlation_id
+                ):
+                    raise EvidenceReviewConflictError(
+                        "Conflicting preliminary review case correlation"
+                    )
+
+                case = case.model_copy(
+                    update={
+                        "created_at": existing_case.created_at,
+                        "status": existing_case.status,
+                        "reviewer_decision": (
+                            existing_case.reviewer_decision
+                        ),
+                        "reviewer_notes": (
+                            existing_case.reviewer_notes
+                        ),
+                        "metadata": dict(existing_case.metadata),
+                    }
+                )
+
+                linked_audit_events = list(
+                    dict.fromkeys(
+                        existing_case.metadata.get(
+                            "linked_audit_events", []
+                        )
+                        + linked_audit_events
+                    )
+                )
+
+        else:
+            self._insert_case(case)
 
         audit_event = audit_service.create_audit_event_from_sensitive_action(
+            connection=connection,
             event_id=audit_event_id,
             actor_id=reviewer_id or "reviewer-demo",
             actor_type="staff",
@@ -1197,16 +1428,41 @@ class ReviewCaseService:
                 "recommended_actions": recommended_actions,
             },
         )
+        linked_evidence_packages = [normalized_package_id]
+
+        if existing_case is not None:
+            linked_evidence_packages = list(
+                dict.fromkeys(
+                    existing_case.metadata.get(
+                        "linked_evidence_packages", []
+                    )
+                    + linked_evidence_packages
+                )
+            )
+
         persisted_case = self.persist_case_trace(
             case,
+            connection=connection,
             source_module="evidence_packages",
             source_id=normalized_package_id,
             source_action_id=normalized_audit_event_id,
-            reviewer_id=reviewer_id,
-            recommended_next_action="; ".join(recommended_actions),
+            reviewer_id=(
+                existing_case.reviewer_id
+                if existing_case is not None
+                and existing_case.reviewer_id
+                else reviewer_id
+            ),
+            recommended_next_action=(
+                existing_case.recommended_next_action
+                if existing_case is not None
+                and existing_case.metadata.get("lifecycle_actions")
+                and existing_case.recommended_next_action
+                else "; ".join(recommended_actions)
+            ),
             audit_event_id=audit_event.event_id,
             correlation_id=normalized_correlation_id,
             metadata={
+                **case.metadata,
                 "case_type": case_type,
                 "severity": severity,
                 "assigned_team": assigned_team,
@@ -1215,7 +1471,7 @@ class ReviewCaseService:
                 "source_package_id": normalized_package_id,
                 "source_audit_event_id": normalized_audit_event_id,
                 "linked_audit_events": linked_audit_events,
-                "linked_evidence_packages": [normalized_package_id],
+                "linked_evidence_packages": linked_evidence_packages,
                 "recommended_actions": recommended_actions,
                 "source_domain": "infrastructure_security"
                 if normalized_package_id
@@ -1244,7 +1500,7 @@ class ReviewCaseService:
             },
         )
 
-        return CreateReviewCaseFromEvidencePackageResponse(
+        response = CreateReviewCaseFromEvidencePackageResponse(
             case_id=case_id,
             title=title,
             source_package_id=normalized_package_id,
@@ -1260,7 +1516,7 @@ class ReviewCaseService:
             linked_audit_event=normalized_audit_event_id,
             linked_evidence_package=normalized_package_id,
             linked_audit_events=linked_audit_events,
-            linked_evidence_packages=[normalized_package_id],
+            linked_evidence_packages=linked_evidence_packages,
             recommended_actions=recommended_actions,
             traceability_summary=traceability_summary,
             audit_event_created=audit_event is not None,
@@ -1268,7 +1524,32 @@ class ReviewCaseService:
             created_at=persisted_case.created_at,
         )
 
+
+        if connection is not None:
+            persisted_case.metadata[
+                "evidence_creation_response"
+            ] = response.model_dump(mode="json")
+
+            postgresql_review_store.write_case(
+                connection,
+                persisted_case,
+                replace=True,
+            )
+
+        return response
+
     def list_cases(self) -> list[ReviewCase]:
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                return self._merge_cases(
+                    postgresql_review_store.list_core_cases(
+                        connection
+                    ),
+                    postgresql_review_store.list_persisted_cases(
+                        connection
+                    ),
+                )
+
         with get_connection() as connection:
             rows = connection.execute(
                 """
@@ -1300,6 +1581,21 @@ class ReviewCaseService:
         )
 
     def get_case(self, case_id: str) -> ReviewCase | None:
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                case = postgresql_review_store.get_core_case(
+                    connection,
+                    case_id,
+                )
+
+                if case is not None:
+                    return case
+
+                return postgresql_review_store.get_persisted_case(
+                    connection,
+                    case_id,
+                )
+
         with get_connection() as connection:
             row = connection.execute(
                 """
@@ -1331,6 +1627,12 @@ class ReviewCaseService:
         return self._row_to_case(row)
 
     def list_persisted_cases(self) -> list[ReviewCase]:
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                return postgresql_review_store.list_persisted_cases(
+                    connection
+                )
+
         return list_persisted_review_cases()
 
     def transition_lifecycle(
@@ -1344,8 +1646,44 @@ class ReviewCaseService:
         evidence_package_id: str | None = None,
         risk_acceptance: bool = False,
     ) -> ReviewCaseLifecycleTransitionResponse:
+        arguments = {
+            "case_id": case_id,
+            "target_status": target_status,
+            "reviewer_id": reviewer_id,
+            "decision_note": decision_note,
+            "mitigation_action": mitigation_action,
+            "evidence_package_id": evidence_package_id,
+            "risk_acceptance": risk_acceptance,
+        }
+
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                response = self._transition_lifecycle(
+                    **arguments,
+                    connection=connection,
+                )
+
+            return response
+
+        return self._transition_lifecycle(**arguments)
+
+    def _transition_lifecycle(
+        self,
+        *,
+        case_id: str,
+        target_status: str,
+        reviewer_id: str,
+        decision_note: str,
+        mitigation_action: str | None = None,
+        evidence_package_id: str | None = None,
+        risk_acceptance: bool = False,
+        connection: Connection | None = None,
+    ) -> ReviewCaseLifecycleTransitionResponse:
         normalized_case_id = case_id.strip().upper()
-        case = self._resolve_lifecycle_case(normalized_case_id)
+        case = self._resolve_lifecycle_case(
+            normalized_case_id,
+            connection=connection,
+        )
         previous_status = self._normalize_lifecycle_status(case.status)
         allowed = self._transition_allowed(
             previous_status=previous_status,
@@ -1391,6 +1729,7 @@ class ReviewCaseService:
             risk_acceptance=risk_acceptance,
         )
         audit_event = audit_service.create_audit_event_from_sensitive_action(
+            connection=connection,
             event_id=audit_event_id,
             actor_id=reviewer_id,
             actor_type="staff",
@@ -1427,6 +1766,7 @@ class ReviewCaseService:
         updated_case = case.model_copy(update={"status": target_status})
         self._persist_lifecycle_case(
             updated_case,
+            connection=connection,
             action=action,
             audit_event_id=audit_event.event_id,
             evidence_package_id=evidence_package_id,
@@ -1434,7 +1774,11 @@ class ReviewCaseService:
             if risk_acceptance and target_status == "closed"
             else None,
         )
-        self._update_primary_case_status(normalized_case_id, target_status)
+        if connection is None:
+            self._update_primary_case_status(
+                normalized_case_id,
+                target_status,
+            )
 
         return ReviewCaseLifecycleTransitionResponse(
             case_id=normalized_case_id,
@@ -1465,14 +1809,50 @@ class ReviewCaseService:
         actor_id: str,
         note: str,
     ) -> ReviewCaseAction:
+        arguments = {
+            "case_id": case_id,
+            "action_type": action_type,
+            "actor_id": actor_id,
+            "note": note,
+        }
+
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                action = self._add_lifecycle_action(
+                    **arguments,
+                    connection=connection,
+                )
+
+            return action
+
+        return self._add_lifecycle_action(**arguments)
+
+    def _add_lifecycle_action(
+        self,
+        *,
+        case_id: str,
+        action_type: str,
+        actor_id: str,
+        note: str,
+        connection: Connection | None = None,
+    ) -> ReviewCaseAction:
         normalized_case_id = case_id.strip().upper()
-        case = self._resolve_lifecycle_case(normalized_case_id)
+        case = self._resolve_lifecycle_case(
+            normalized_case_id,
+            connection=connection,
+        )
         correlation_id = self._case_correlation_id(case)
         audit_event_id = (
             f"AUD-LIFECYCLE-{self._case_audit_slug(normalized_case_id)}-"
             f"ACTION-{action_type.strip().upper().replace('_', '-')}"
         )
+        action_id = self._next_lifecycle_action_id(case)
+
+        if connection is not None:
+            audit_event_id = f"AUD-LIFECYCLE-ACTION-{action_id}"
+
         audit_event = audit_service.create_audit_event_from_sensitive_action(
+            connection=connection,
             event_id=audit_event_id,
             actor_id=actor_id,
             actor_type="staff",
@@ -1488,7 +1868,7 @@ class ReviewCaseService:
             metadata={"action_type": action_type},
         )
         action = ReviewCaseAction(
-            action_id=self._next_lifecycle_action_id(case),
+            action_id=action_id,
             case_id=normalized_case_id,
             action_type=action_type,
             actor_id=actor_id,
@@ -1498,6 +1878,7 @@ class ReviewCaseService:
         )
         self._persist_lifecycle_case(
             case,
+            connection=connection,
             action=action,
             audit_event_id=audit_event.event_id,
             evidence_package_id=None,
@@ -1514,7 +1895,39 @@ class ReviewCaseService:
         evidence_package_id: str | None = None,
         risk_acceptance: bool = False,
     ) -> ReviewCaseLifecycleTransitionResponse:
-        response = self.transition_lifecycle(
+        arguments = {
+            "case_id": case_id,
+            "reviewer_id": reviewer_id,
+            "decision_note": decision_note,
+            "final_decision": final_decision,
+            "evidence_package_id": evidence_package_id,
+            "risk_acceptance": risk_acceptance,
+        }
+
+        if _review_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                response = self._close_lifecycle_case(
+                    **arguments,
+                    connection=connection,
+                )
+
+            return response
+
+        return self._close_lifecycle_case(**arguments)
+
+    def _close_lifecycle_case(
+        self,
+        *,
+        case_id: str,
+        reviewer_id: str,
+        decision_note: str,
+        final_decision: str,
+        evidence_package_id: str | None = None,
+        risk_acceptance: bool = False,
+        connection: Connection | None = None,
+    ) -> ReviewCaseLifecycleTransitionResponse:
+        response = self._transition_lifecycle(
+            connection=connection,
             case_id=case_id,
             target_status="closed",
             reviewer_id=reviewer_id,
@@ -1524,9 +1937,13 @@ class ReviewCaseService:
             risk_acceptance=risk_acceptance,
         )
         if response.transition_allowed:
-            case = self._resolve_lifecycle_case(case_id.strip().upper())
+            case = self._resolve_lifecycle_case(
+                case_id.strip().upper(),
+                connection=connection,
+            )
             self._persist_lifecycle_case(
                 case,
+                connection=connection,
                 action=None,
                 audit_event_id=response.audit_event_id,
                 evidence_package_id=evidence_package_id,
@@ -1584,7 +2001,70 @@ class ReviewCaseService:
         audit_event_id: str | None = None,
         correlation_id: str | None = None,
         metadata: dict | None = None,
+        connection: Connection | None = None,
     ) -> ReviewCase:
+        backend = _review_backend()
+
+        if connection is not None:
+            if backend != "postgresql":
+                raise RuntimeError(
+                    "External review transactions require PostgreSQL"
+                )
+
+            if connection.closed:
+                raise RuntimeError(
+                    "External review connection is closed"
+                )
+
+            if connection.autocommit:
+                raise RuntimeError(
+                    "External review connection requires a transaction"
+                )
+
+        if backend == "postgresql":
+            def write_trace(active_connection: Connection) -> ReviewCase:
+                postgresql_review_store.lock_case(
+                    active_connection,
+                    case.case_id,
+                )
+
+                updated_case = case.model_copy(
+                    update={
+                        "source_module": source_module,
+                        "source_id": source_id,
+                        "source_action_id": source_action_id,
+                        "reviewer_id": reviewer_id,
+                        "recommended_next_action": recommended_next_action,
+                        "audit_event_id": audit_event_id,
+                        "correlation_id": correlation_id,
+                        "metadata": dict(metadata or {}),
+                        "persisted": False,
+                    }
+                )
+
+                updated_case.metadata = (
+                    postgresql_review_store.build_case_metadata(
+                        updated_case
+                    )
+                )
+
+                postgresql_review_store.write_case(
+                    active_connection,
+                    updated_case,
+                    replace=True,
+                )
+
+                return updated_case
+
+            if connection is not None:
+                return write_trace(connection)
+
+            with get_postgresql_connection() as owned_connection:
+                updated_case = write_trace(owned_connection)
+
+            updated_case.persisted = True
+            return updated_case
+
         return save_review_case(
             case,
             source_module=source_module,
@@ -1602,7 +2082,83 @@ class ReviewCaseService:
         case_id: str,
         decision: str,
         notes: str | None,
+        *,
+        connection: Connection | None = None,
     ) -> ReviewCase | None:
+        backend = _review_backend()
+
+        if connection is not None:
+            if backend != "postgresql":
+                raise RuntimeError(
+                    "External review decisions require PostgreSQL"
+                )
+
+            if connection.closed or connection.autocommit:
+                raise RuntimeError(
+                    "Review decisions require an active transaction"
+                )
+
+        if backend == "postgresql":
+            if connection is None:
+                with get_postgresql_connection() as owned_connection:
+                    result = self.record_decision(
+                        case_id,
+                        decision,
+                        notes,
+                        connection=owned_connection,
+                    )
+
+                if result is not None:
+                    result.persisted = True
+
+                return result
+
+            normalized_case_id = case_id.strip().upper()
+
+            postgresql_review_store.lock_case(
+                connection,
+                normalized_case_id,
+            )
+
+            case = postgresql_review_store.get_persisted_case(
+                connection,
+                normalized_case_id,
+            )
+
+            if case is None:
+                case = postgresql_review_store.get_core_case(
+                    connection,
+                    normalized_case_id,
+                )
+
+            if case is None:
+                return None
+
+            status = REVIEW_DECISION_STATUSES[decision]
+
+            updated_case = case.model_copy(
+                update={
+                    "reviewer_decision": decision,
+                    "reviewer_notes": notes,
+                    "status": status,
+                    "persisted": False,
+                }
+            )
+
+            updated_case.metadata = (
+                postgresql_review_store.build_case_metadata(
+                    updated_case
+                )
+            )
+
+            postgresql_review_store.write_case(
+                connection,
+                updated_case,
+                replace=True,
+            )
+
+            return updated_case
+
         case = self.get_case(case_id)
         if case is None:
             return None
@@ -1622,14 +2178,84 @@ class ReviewCaseService:
 
         return self.get_case(case_id)
 
-    def _resolve_lifecycle_case(self, case_id: str) -> ReviewCase:
-        stored_case = get_review_case_by_id(case_id)
-        if stored_case is not None:
-            return stored_case
+    def _resolve_lifecycle_case(
+        self,
+        case_id: str,
+        *,
+        connection: Connection | None = None,
+    ) -> ReviewCase:
+        backend = _review_backend()
 
-        existing_case = self.get_case(case_id)
-        if existing_case is not None:
-            return existing_case
+        if connection is not None:
+            if backend != "postgresql":
+                raise RuntimeError(
+                    "External lifecycle transactions require PostgreSQL"
+                )
+
+            if connection.closed or connection.autocommit:
+                raise RuntimeError(
+                    "Lifecycle resolution requires an active transaction"
+                )
+
+        if backend == "postgresql":
+            if connection is None:
+                with get_postgresql_connection() as owned_connection:
+                    case = self._resolve_lifecycle_case(
+                        case_id,
+                        connection=owned_connection,
+                    )
+
+                    persisted = (
+                        postgresql_review_store.get_persisted_case(
+                            owned_connection,
+                            case.case_id,
+                        )
+                        is not None
+                    )
+
+                case.persisted = persisted
+                return case
+
+            postgresql_review_store.lock_case(
+                connection,
+                case_id,
+            )
+
+            stored_case = (
+                postgresql_review_store.get_persisted_case(
+                    connection,
+                    case_id,
+                )
+            )
+
+            if stored_case is not None:
+                return stored_case
+
+            existing_case = (
+                postgresql_review_store.get_core_case(
+                    connection,
+                    case_id,
+                )
+            )
+
+            if existing_case is not None:
+                return existing_case
+
+            if case_id.startswith(
+                postgresql_review_store.GENERATED_ID_PREFIX
+            ):
+                raise ValueError(
+                    "Generated review case identifier does not exist"
+                )
+
+        else:
+            stored_case = get_review_case_by_id(case_id)
+            if stored_case is not None:
+                return stored_case
+
+            existing_case = self.get_case(case_id)
+            if existing_case is not None:
+                return existing_case
 
         context = DETERMINISTIC_CASE_CONTEXT.get(case_id)
         if context is None:
@@ -1660,8 +2286,9 @@ class ReviewCaseService:
             destination_address=context.get("source_package_id") or case_id,
             wallet_type="review_case_lifecycle",
         )
-        return save_review_case(
+        return self.persist_case_trace(
             case,
+            connection=connection,
             source_module="evidence_packages",
             source_id=context.get("source_package_id"),
             source_action_id=context.get("source_audit_event_id"),
@@ -1846,6 +2473,7 @@ class ReviewCaseService:
         audit_event_id: str,
         evidence_package_id: str | None,
         final_decision: str | None = None,
+        connection: Connection | None = None,
     ) -> ReviewCase:
         metadata = dict(case.metadata or {})
         actions = [
@@ -1880,8 +2508,9 @@ class ReviewCaseService:
             context.get("source_audit_event_id"),
         )
 
-        return save_review_case(
+        return self.persist_case_trace(
             case,
+            connection=connection,
             source_module=case.source_module or "evidence_packages",
             source_id=case.source_id or context.get("source_package_id"),
             source_action_id=case.source_action_id
