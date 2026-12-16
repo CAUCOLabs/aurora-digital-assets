@@ -498,6 +498,39 @@ jobs:
 
           echo "KUBERNETES HTTP CONNECTIVITY PASSED"
 
+      - name: Verify Kubernetes security enforcement
+        run: |
+          set -euo pipefail
+
+          if OUTPUT=$(kubectl --context kind-aurora-ci -n aurora \
+            create --dry-run=server -f - 2>&1 <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ci-privileged-security-probe
+          spec:
+            containers:
+              - name: security-probe
+                image: aurora-backend:0.1.2-local
+                securityContext:
+                  privileged: true
+                  runAsUser: 0
+          YAML
+          ); then
+            echo "ERROR: privileged pod was accepted"
+            exit 1
+          fi
+
+          printf '%s\n' "$OUTPUT"
+
+          grep -Fq "Forbidden" <<< "$OUTPUT"
+          grep -Fq "violates PodSecurity" <<< "$OUTPUT"
+          grep -Fq "restricted" <<< "$OUTPUT"
+          grep -Fq "privileged" <<< "$OUTPUT"
+
+          echo "PASS: privileged pod rejected by Pod Security Admission"
+          echo "KUBERNETES SECURITY ENFORCEMENT PASSED"
+
       - name: Collect Kubernetes diagnostics
         if: always()
         run: |
