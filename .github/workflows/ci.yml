@@ -397,7 +397,66 @@ jobs:
           kubectl --context kind-aurora-ci get pods -A
           kubectl --context kind-aurora-ci get storageclass standard
 
+          kubectl --context kind-aurora-ci -n kube-system rollout status \
+            deployment/coredns --timeout=120s
+
+          kubectl --context kind-aurora-ci -n local-path-storage rollout status \
+            deployment/local-path-provisioner --timeout=120s
+
+          kubectl --context kind-aurora-ci get pods -A
+
+          echo "PASS: Kubernetes DNS and storage provisioner ready"
+
           echo "KUBERNETES CLUSTER READY"
+
+      - name: Load validated container images into Kubernetes
+        run: |
+          set -euo pipefail
+
+          docker image inspect aurora-backend:0.1.2-local --format '{{.Id}}'
+          docker image inspect aurora-frontend:0.1.1-local --format '{{.Id}}'
+
+          kind load docker-image \
+            aurora-backend:0.1.2-local \
+            aurora-frontend:0.1.1-local \
+            --name aurora-ci
+
+          docker exec aurora-ci-control-plane crictl images
+
+          echo "PASS: application images loaded"
+
+      - name: Deploy Aurora to Kubernetes
+        run: |
+          set -euo pipefail
+
+          kubectl --context kind-aurora-ci apply \
+            -f infra/kubernetes/namespace.yaml
+
+          kubectl --context kind-aurora-ci apply \
+            --dry-run=server -k infra/kubernetes
+
+          kubectl --context kind-aurora-ci apply \
+            -k infra/kubernetes
+
+          kubectl --context kind-aurora-ci -n aurora rollout status \
+            deployment/aurora-backend --timeout=180s
+
+          kubectl --context kind-aurora-ci -n aurora rollout status \
+            deployment/aurora-frontend --timeout=180s
+
+          kubectl --context kind-aurora-ci -n aurora wait \
+            --for=jsonpath='{.status.phase}'=Bound \
+            pvc/aurora-backend-data --timeout=120s
+
+          kubectl --context kind-aurora-ci -n aurora get \
+            deployments,pods,services,pvc -o wide
+
+          test "$(kubectl --context kind-aurora-ci -n aurora exec deployment/aurora-backend -- id -u)" = "10001"
+
+          test "$(kubectl --context kind-aurora-ci -n aurora exec deployment/aurora-frontend -- id -u)" = "101"
+
+          echo "PASS: Kubernetes containers run as non-root"
+          echo "KUBERNETES DEPLOYMENT PASSED"
 
       - name: Collect Kubernetes diagnostics
         if: always()
