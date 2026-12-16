@@ -251,6 +251,101 @@ jobs:
           test "$(docker compose exec -T backend id -u)" = "10001"
           test "$(docker compose exec -T frontend id -u)" = "101"
 
+      - name: Verify persistent database storage
+        run: |
+          set -euo pipefail
+
+          BEFORE=$(docker compose ps -q backend)
+          test -n "$BEFORE"
+
+          TOKEN=$(python3 -c 'import uuid; print(uuid.uuid4())')
+
+          echo "Original container: $BEFORE"
+          echo "Persistence token: $TOKEN"
+
+          docker compose exec -T backend python - "$TOKEN" <<'PYTHON'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          token = sys.argv[1]
+
+          for name in ("aurora.db", "aurora_demo.db"):
+              path = Path("/app/data") / name
+
+              if not path.is_file():
+                  raise SystemExit(f"ERROR: missing database {path}")
+
+              with sqlite3.connect(path) as db:
+                  db.execute(
+                      "CREATE TABLE ci_persistence_probe "
+                      "(token TEXT PRIMARY KEY)"
+                  )
+                  db.execute(
+                      "INSERT INTO ci_persistence_probe VALUES (?)",
+                      (token,)
+                  )
+
+              print(f"PASS: token stored in {name}")
+          PYTHON
+
+          docker compose up -d --no-deps --force-recreate \
+            --wait --wait-timeout 120 backend
+
+          AFTER=$(docker compose ps -q backend)
+          test -n "$AFTER"
+          test "$BEFORE" != "$AFTER"
+
+          echo "Replacement container: $AFTER"
+          echo "PASS: backend container replaced"
+
+          docker compose exec -T backend python - "$TOKEN" <<'PYTHON'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          expected = sys.argv[1]
+
+          for name in ("aurora.db", "aurora_demo.db"):
+              path = Path("/app/data") / name
+
+              if not path.is_file():
+                  raise SystemExit(f"ERROR: missing database {path}")
+
+              with sqlite3.connect(path) as db:
+                  rows = db.execute(
+                      "SELECT token FROM ci_persistence_probe"
+                  ).fetchall()
+
+                  if rows != [(expected,)]:
+                      raise SystemExit(
+                          f"ERROR: persistence failed for {name}"
+                      )
+
+                  integrity = db.execute(
+                      "PRAGMA integrity_check"
+                  ).fetchall()
+
+                  if integrity != [("ok",)]:
+                      raise SystemExit(
+                          f"ERROR: database integrity failed: {name}"
+                      )
+
+                  db.execute("DROP TABLE ci_persistence_probe")
+
+              print(f"PASS: persistence and integrity verified: {name}")
+          PYTHON
+
+          docker compose restart frontend
+          docker compose up -d --wait --wait-timeout 120
+
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8080/healthz
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8080/api/health
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8080/api/accounts
+
+          echo "PASS: application available after backend recreation"
+          echo "PERSISTENCE TEST PASSED"
+
       - name: Collect diagnostics
         if: always()
         run: |
