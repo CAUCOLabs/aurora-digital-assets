@@ -60,7 +60,17 @@ class MigrationIntegrationTests(unittest.TestCase):
         runner.migrate()
 
         self.assertEqual(self.history(), before)
-        self.assertEqual(len(before), 1)
+        expected_files = sorted(
+            path.name
+            for path in self.root.glob("*.sql")
+        )
+
+        self.assertGreater(len(before), 0)
+
+        self.assertEqual(
+            [row[1] for row in before],
+            expected_files,
+        )
 
     def test_modified_migration_rejected(self):
         before = self.history()
@@ -80,10 +90,19 @@ class MigrationIntegrationTests(unittest.TestCase):
     def test_missing_applied_migration_rejected(self):
         before = self.history()
 
-        (self.root / "001_initial_schema.sql").unlink()
+        latest_filename = before[-1][1]
+
+        (self.root / latest_filename).unlink()
+
+        expected_error = (
+            f"Applied migration missing: {before[-1][0]}"
+            if len(before) > 1
+            else "No migrations found"
+        )
 
         with self.assertRaisesRegex(
-            RuntimeError, "No migrations found"
+            RuntimeError,
+            f"^{expected_error}$",
         ):
             runner.migrate()
 
@@ -92,7 +111,11 @@ class MigrationIntegrationTests(unittest.TestCase):
     def test_failed_migration_rolls_back(self):
         before = self.history()
 
-        path = self.root / "002_rollback_probe.sql"
+        next_version = before[-1][0] + 1
+
+        path = self.root / (
+            f"{next_version:03d}_rollback_probe.sql"
+        )
 
         path.write_text(
             """

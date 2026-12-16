@@ -1,9 +1,14 @@
 import json
+import os
 from datetime import datetime, timezone
 from sqlite3 import Row
 from typing import Any
 
 from app.db.database import get_connection
+from app.db.postgresql import (
+    get_connection as get_postgresql_connection,
+)
+from app.storage import postgresql_audit_store
 from app.schemas.audit_event import AuditEvent
 from app.storage.sqlite_store import (
     get_audit_event_by_id,
@@ -128,8 +133,20 @@ DEMO_AUDIT_EVENTS = [
 ]
 
 
+def _audit_backend() -> str:
+    backend = os.environ.get(
+        "AURORA_AUDIT_BACKEND",
+        "sqlite",
+    )
+
+    if backend not in ("sqlite", "postgresql"):
+        raise RuntimeError("Invalid AURORA_AUDIT_BACKEND")
+
+    return backend
+
+
 class AuditService:
-    """SQLite-backed audit log for deterministic prototype events."""
+    """Audit log for deterministic prototype events."""
 
     def record_event(
         self,
@@ -142,6 +159,32 @@ class AuditService:
         case_id: str | None = None,
         user_message: str | None = None,
     ) -> AuditEvent:
+        if _audit_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                event = AuditEvent(
+                    event_id=postgresql_audit_store.next_event_id(
+                        connection
+                    ),
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    module=module,
+                    action_type=action_type,
+                    status=status,
+                    risk_level=risk_level,
+                    decision=decision,
+                    reasons=reasons or [],
+                    case_id=case_id,
+                    user_message=user_message,
+                )
+
+                postgresql_audit_store.write_event(
+                    connection,
+                    event,
+                    replace=False,
+                )
+
+            event.persisted = True
+            return event
+
         self._ensure_extended_columns()
         event = AuditEvent(
             event_id=self._next_event_id(),
@@ -178,7 +221,18 @@ class AuditService:
         review_case_id: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> AuditEvent:
-        self._ensure_extended_columns()
+        backend = _audit_backend()
+
+        if backend == "postgresql":
+            if event_id.startswith(
+                postgresql_audit_store.GENERATED_ID_PREFIX
+            ):
+                raise ValueError(
+                    "Generated audit identifier namespace is reserved"
+                )
+        else:
+            self._ensure_extended_columns()
+
         event = AuditEvent(
             event_id=event_id,
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -208,11 +262,40 @@ class AuditService:
             ),
             metadata=metadata or {},
         )
+        if backend == "postgresql":
+            with get_postgresql_connection() as connection:
+                postgresql_audit_store.write_event(
+                    connection,
+                    event,
+                )
+
+            event.persisted = True
+            return event
+
         self._upsert_extended_event(event)
         save_audit_event(event)
         return event
 
     def list_events(self) -> list[AuditEvent]:
+        if _audit_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                for event in DEMO_AUDIT_EVENTS:
+                    postgresql_audit_store.write_core_event(
+                        connection,
+                        event,
+                        replace=False,
+                        ignore_conflict=True,
+                    )
+
+                return self._merge_events(
+                    postgresql_audit_store.list_core_events(
+                        connection
+                    ),
+                    postgresql_audit_store.list_persisted_events(
+                        connection
+                    ),
+                )
+
         self._ensure_extended_columns()
         self._seed_demo_events()
         with get_connection() as connection:
@@ -254,9 +337,22 @@ class AuditService:
         )
 
     def list_persisted_events(self) -> list[AuditEvent]:
+        if _audit_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                return postgresql_audit_store.list_persisted_events(
+                    connection
+                )
+
         return list_persisted_audit_events()
 
     def get_persisted_event(self, event_id: str) -> AuditEvent | None:
+        if _audit_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                return postgresql_audit_store.get_persisted_event(
+                    connection,
+                    event_id,
+                )
+
         return get_audit_event_by_id(event_id)
 
     def _next_event_id(self) -> str:
