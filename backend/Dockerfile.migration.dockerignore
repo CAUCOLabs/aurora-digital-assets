@@ -1,0 +1,12 @@
+**
+!Dockerfile.migration
+!requirements.lock.txt
+!app/
+!app/core/
+!app/core/storage_config.py
+!scripts/
+!scripts/provision_postgresql.py
+!scripts/migrate_postgresql.py
+!migrations/
+!migrations/postgresql/
+!migrations/postgresql/*.sql
