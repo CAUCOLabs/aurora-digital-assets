@@ -9,7 +9,11 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
       POSTGRES_INITDB_ARGS: --data-checksums --auth-host=scram-sha-256
     secrets:
-      - postgres-password
+      - source: postgres-password
+        target: /run/secrets/postgres-password
+        uid: "70"
+        gid: "70"
+        mode: 0440
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infra/postgresql/bootstrap.sql:/docker-entrypoint-initdb.d/001-bootstrap.sql:ro
@@ -31,8 +35,16 @@ services:
       AURORA_MIGRATION_DSN_FILE: /run/secrets/migration-dsn
       AURORA_POSTGRES_DSN_FILE: /run/secrets/application-dsn
     secrets:
-      - migration-dsn
-      - application-dsn
+      - source: migration-dsn
+        target: /run/secrets/migration-dsn
+        uid: "10001"
+        gid: "10001"
+        mode: 0440
+      - source: application-dsn
+        target: /run/secrets/application-dsn
+        uid: "10001"
+        gid: "10001"
+        mode: 0440
     networks:
       - database
     depends_on:
@@ -48,7 +60,11 @@ services:
       AURORA_STORAGE_BACKEND: postgresql
       AURORA_POSTGRES_DSN_FILE: /run/secrets/application-dsn
     secrets:
-      - application-dsn
+      - source: application-dsn
+        target: /run/secrets/application-dsn
+        uid: "10001"
+        gid: "10001"
+        mode: 0440
     expose:
       - "8000"
     networks:
