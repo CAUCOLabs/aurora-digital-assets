@@ -1,6 +1,7 @@
 """Central persistence configuration for Aurora."""
 
 import os
+from pathlib import Path
 from typing import Literal
 
 
@@ -13,17 +14,52 @@ LEGACY_BACKEND_VARIABLES = (
 )
 
 
+def resolve_dsn(variable: str) -> str:
+    """Resolve a DSN from an environment variable or a secret file."""
+
+    file_variable = f"{variable}_FILE"
+
+    if variable in os.environ and file_variable in os.environ:
+        raise RuntimeError(
+            f"{variable} and {file_variable} are mutually exclusive"
+        )
+
+    if file_variable in os.environ:
+        filename = os.environ[file_variable]
+
+        if not filename.strip():
+            raise RuntimeError(
+                f"{file_variable} must specify a file"
+            )
+
+        try:
+            dsn = Path(filename).read_text(
+                encoding="utf-8"
+            ).rstrip("\r\n")
+        except (OSError, UnicodeError, ValueError):
+            raise RuntimeError(
+                f"Unable to read {file_variable}"
+            ) from None
+
+        if not dsn.strip():
+            raise RuntimeError(
+                f"{file_variable} contains an empty DSN"
+            )
+
+        return dsn
+
+    dsn = os.environ.get(variable)
+
+    if not dsn or not dsn.strip():
+        raise RuntimeError(f"{variable} is required")
+
+    return dsn
+
+
 def get_postgresql_dsn() -> str:
     """Return application credentials without exposing their value."""
 
-    dsn = os.environ.get("AURORA_POSTGRES_DSN")
-
-    if not dsn or not dsn.strip():
-        raise RuntimeError(
-            "AURORA_POSTGRES_DSN is required"
-        )
-
-    return dsn
+    return resolve_dsn("AURORA_POSTGRES_DSN")
 
 
 def get_storage_backend() -> StorageBackend:

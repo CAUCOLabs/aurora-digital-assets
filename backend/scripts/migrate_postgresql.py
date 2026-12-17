@@ -1,11 +1,17 @@
 """Apply versioned Aurora PostgreSQL migrations."""
 
 import hashlib
-import os
 import re
+import sys
 from pathlib import Path
 
 import psycopg
+
+# Preserve direct script execution from outside the backend directory.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.core.storage_config import resolve_dsn
 
 
 MIGRATIONS_DIR = (
@@ -53,10 +59,7 @@ def discover_migrations():
 
 def migrate():
     migrations = discover_migrations()
-    dsn = os.environ.get("AURORA_MIGRATION_DSN")
-
-    if not dsn:
-        raise RuntimeError("AURORA_MIGRATION_DSN is required")
+    dsn = resolve_dsn("AURORA_MIGRATION_DSN")
 
     applied_now = []
 
