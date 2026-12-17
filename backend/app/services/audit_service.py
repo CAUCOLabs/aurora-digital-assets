@@ -10,6 +10,7 @@ from app.db.database import get_connection
 from app.db.postgresql import (
     get_connection as get_postgresql_connection,
 )
+from app.db.postgresql_coordination import lock_operational_data
 from app.storage import postgresql_audit_store
 from app.schemas.audit_event import AuditEvent
 from app.storage.sqlite_store import (
@@ -191,6 +192,7 @@ class AuditService:
 
         if backend == "postgresql":
             def write_event(active_connection: Connection) -> AuditEvent:
+                lock_operational_data(active_connection)
                 event = AuditEvent(
                     event_id=postgresql_audit_store.next_event_id(
                         active_connection
@@ -303,6 +305,7 @@ class AuditService:
         )
         if backend == "postgresql":
             if connection is not None:
+                lock_operational_data(connection)
                 postgresql_audit_store.write_event(
                     connection,
                     event,
@@ -310,6 +313,7 @@ class AuditService:
                 return event
 
             with get_postgresql_connection() as owned_connection:
+                lock_operational_data(owned_connection)
                 postgresql_audit_store.write_event(
                     owned_connection,
                     event,
@@ -325,6 +329,7 @@ class AuditService:
     def list_events(self) -> list[AuditEvent]:
         if _audit_backend() == "postgresql":
             with get_postgresql_connection() as connection:
+                lock_operational_data(connection)
                 for event in DEMO_AUDIT_EVENTS:
                     postgresql_audit_store.write_core_event(
                         connection,

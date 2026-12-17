@@ -9,6 +9,7 @@ from app.db.database import get_connection
 from app.db.postgresql import (
     get_connection as get_postgresql_connection,
 )
+from app.db.postgresql_coordination import lock_operational_data
 from app.storage import postgresql_review_store
 from app.schemas.buy_sell import BuySellEvaluateRequest, BuySellEvaluateResponse
 from app.schemas.payment import (
@@ -825,6 +826,7 @@ class ReviewCaseService:
             def write_generated_case(
                 active_connection: Connection,
             ) -> ReviewCase:
+                lock_operational_data(active_connection)
                 case_id = postgresql_review_store.next_case_id(
                     active_connection
                 )
@@ -1289,6 +1291,7 @@ class ReviewCaseService:
         existing_case = None
 
         if connection is not None:
+            lock_operational_data(connection)
             postgresql_review_store.lock_case(
                 connection,
                 case_id,
@@ -2023,6 +2026,7 @@ class ReviewCaseService:
 
         if backend == "postgresql":
             def write_trace(active_connection: Connection) -> ReviewCase:
+                lock_operational_data(active_connection)
                 postgresql_review_store.lock_case(
                     active_connection,
                     case.case_id,
@@ -2115,6 +2119,7 @@ class ReviewCaseService:
 
             normalized_case_id = case_id.strip().upper()
 
+            lock_operational_data(connection)
             postgresql_review_store.lock_case(
                 connection,
                 normalized_case_id,
@@ -2216,6 +2221,7 @@ class ReviewCaseService:
                 case.persisted = persisted
                 return case
 
+            lock_operational_data(connection)
             postgresql_review_store.lock_case(
                 connection,
                 case_id,

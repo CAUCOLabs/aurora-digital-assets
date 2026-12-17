@@ -2,7 +2,12 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
-from app.db.database import get_connection
+from app.db.postgresql import (
+    get_connection as get_postgresql_connection,
+)
+from app.services.audit_service import _audit_backend
+from app.services.review_case_service import _review_backend
+from app.storage import postgresql_demo_store, sqlite_demo_store
 from app.schemas.audit_event import AuditEvent
 from app.schemas.demo_admin import (
     DemoResetResponse,
@@ -12,41 +17,61 @@ from app.schemas.demo_admin import (
 from app.schemas.review_case import ReviewCase
 
 
+def _demo_backend() -> str:
+    audit_backend = _audit_backend()
+    review_backend = _review_backend()
+
+    if audit_backend != review_backend:
+        raise RuntimeError(
+            "Demo administration requires matching audit and review backends"
+        )
+
+    return audit_backend
+
+
 class DemoAdminService:
     """Local prototype controls for seeded audit and compliance review data."""
 
     def get_status(self) -> DemoStatusResponse:
-        with get_connection() as connection:
-            audit_events_count = connection.execute(
-                "SELECT COUNT(*) FROM audit_events"
-            ).fetchone()[0]
-            case_counts = connection.execute(
-                """
-                SELECT
-                    COUNT(*) AS total,
-                    SUM(CASE WHEN status = 'Pending review' THEN 1 ELSE 0 END)
-                        AS pending,
-                    SUM(CASE WHEN status = 'Approved' THEN 1 ELSE 0 END)
-                        AS approved,
-                    SUM(CASE WHEN status = 'Rejected' THEN 1 ELSE 0 END)
-                        AS rejected
-                FROM review_cases
-                """
-            ).fetchone()
+        if _demo_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                counts = postgresql_demo_store.get_counts(connection)
+
+            return DemoStatusResponse(
+                **counts,
+                database="PostgreSQL local prototype database",
+                message="Local demo environment status loaded.",
+            )
+
+        with sqlite_demo_store.administrative_connection() as connection:
+            counts = sqlite_demo_store.get_counts(connection)
 
         return DemoStatusResponse(
-            audit_events_count=audit_events_count,
-            review_cases_count=case_counts["total"],
-            pending_cases_count=case_counts["pending"] or 0,
-            approved_cases_count=case_counts["approved"] or 0,
-            rejected_cases_count=case_counts["rejected"] or 0,
+            **counts,
             database="SQLite local prototype database",
             message="Local demo environment status loaded.",
         )
 
     def reset_demo_data(self) -> DemoResetResponse:
-        with get_connection() as connection:
-            deleted_audit_events, deleted_review_cases = self._clear_data(connection)
+        if _demo_backend() == "postgresql":
+            with get_postgresql_connection() as connection:
+                deleted_audit_events, deleted_review_cases = (
+                    postgresql_demo_store.reset_data(connection)
+                )
+
+            return DemoResetResponse(
+                status="cleared",
+                deleted_audit_events=deleted_audit_events,
+                deleted_review_cases=deleted_review_cases,
+                message="Local demo audit events and review cases were cleared.",
+            )
+
+        with sqlite_demo_store.administrative_connection(
+            write=True,
+        ) as connection:
+            deleted_audit_events, deleted_review_cases = (
+                sqlite_demo_store.reset_data(connection)
+            )
 
         return DemoResetResponse(
             status="cleared",
@@ -56,12 +81,32 @@ class DemoAdminService:
         )
 
     def seed_demo_data(self) -> DemoSeedResponse:
+        backend = _demo_backend()
         timestamp = datetime.now(timezone.utc).isoformat()
         review_cases = self._build_seed_cases(timestamp)
         audit_events = self._build_seed_audit_events(timestamp)
 
-        with get_connection() as connection:
-            self._clear_data(connection)
+        if backend == "postgresql":
+            with get_postgresql_connection() as connection:
+                created_audit_events, created_review_cases = (
+                    postgresql_demo_store.seed_data(
+                        connection,
+                        review_cases,
+                        audit_events,
+                    )
+                )
+
+            return DemoSeedResponse(
+                status="seeded",
+                created_audit_events=created_audit_events,
+                created_review_cases=created_review_cases,
+                message="Local demo audit events and review cases were seeded.",
+            )
+
+        with sqlite_demo_store.administrative_connection(
+            write=True,
+        ) as connection:
+            sqlite_demo_store.reset_data(connection)
             self._insert_review_cases(connection, review_cases)
             self._insert_audit_events(connection, audit_events)
 
@@ -71,11 +116,6 @@ class DemoAdminService:
             created_review_cases=len(review_cases),
             message="Local demo audit events and review cases were seeded.",
         )
-
-    def _clear_data(self, connection: sqlite3.Connection) -> tuple[int, int]:
-        audit_cursor = connection.execute("DELETE FROM audit_events")
-        review_case_cursor = connection.execute("DELETE FROM review_cases")
-        return audit_cursor.rowcount, review_case_cursor.rowcount
 
     def _build_seed_cases(self, timestamp: str) -> list[ReviewCase]:
         return [
@@ -201,7 +241,7 @@ class DemoAdminService:
     ) -> None:
         connection.executemany(
             """
-            INSERT INTO review_cases (
+            INSERT INTO main.review_cases (
                 case_id,
                 created_at,
                 case_type,
@@ -251,7 +291,7 @@ class DemoAdminService:
     ) -> None:
         connection.executemany(
             """
-            INSERT INTO audit_events (
+            INSERT INTO main.audit_events (
                 event_id,
                 timestamp,
                 module,
