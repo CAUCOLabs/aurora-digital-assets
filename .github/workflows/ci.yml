@@ -777,18 +777,23 @@ jobs:
       - name: Start PostgreSQL Compose deployment
         run: |
           AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password)"
+          AURORA_MIGRATION_DSN="$(cat .secrets/migration-dsn)"
+          AURORA_APPLICATION_DSN="$(cat .secrets/application-dsn)"
           export AURORA_POSTGRES_PASSWORD
+          export AURORA_MIGRATION_DSN AURORA_APPLICATION_DSN
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml config --quiet
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml up -d --wait --wait-timeout 180
 
       - name: Run full PostgreSQL regression
-        env:
-          COMPOSE_FILE: compose.postgresql.yaml
         run: |
           set -euo pipefail
+          AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password)"
+          AURORA_MIGRATION_DSN="$(cat .secrets/migration-dsn)"
+          AURORA_APPLICATION_DSN="$(cat .secrets/application-dsn)"
+          export AURORA_POSTGRES_PASSWORD AURORA_MIGRATION_DSN AURORA_APPLICATION_DSN
           ADMIN_DSN=$(cat .secrets/migration-dsn)
           APP_DSN=$(cat .secrets/application-dsn)
-          docker compose -f "$COMPOSE_FILE" run --rm \
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml run --no-deps --rm \
             -v "$GITHUB_WORKSPACE/backend/tests:/app/tests:ro" \
             -v "$GITHUB_WORKSPACE/backend/migrations:/app/migrations:ro" \
             -v "$GITHUB_WORKSPACE/backend/scripts:/app/scripts:ro" \
@@ -804,9 +809,13 @@ jobs:
       - name: Verify PostgreSQL Compose persistence and auth
         run: |
           set -euo pipefail
+          AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password)"
+          AURORA_MIGRATION_DSN="$(cat .secrets/migration-dsn)"
+          AURORA_APPLICATION_DSN="$(cat .secrets/application-dsn)"
+          export AURORA_POSTGRES_PASSWORD AURORA_MIGRATION_DSN AURORA_APPLICATION_DSN
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T backend id -u | grep -Fx 10001
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T backend sh -ec \
-            'test ! -e /run/secrets/postgres-password && test -r /run/secrets/application-dsn'
+            'test ! -e /run/secrets/postgres-password'
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T postgres \
             psql -U aurora_admin -d aurora -v ON_ERROR_STOP=1 \
             -c "CREATE TABLE IF NOT EXISTS core.ci_persistence_probe (token text primary key); TRUNCATE core.ci_persistence_probe; INSERT INTO core.ci_persistence_probe VALUES ('ci-postgresql-persistence');"
@@ -848,6 +857,10 @@ jobs:
       - name: Collect PostgreSQL diagnostics
         if: always()
         run: |
+          AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password 2>/dev/null || true)"
+          AURORA_MIGRATION_DSN="$(cat .secrets/migration-dsn 2>/dev/null || true)"
+          AURORA_APPLICATION_DSN="$(cat .secrets/application-dsn 2>/dev/null || true)"
+          export AURORA_POSTGRES_PASSWORD AURORA_MIGRATION_DSN AURORA_APPLICATION_DSN
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml ps || true
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml logs --no-color --tail=100 || true
           kind get clusters || true
@@ -856,6 +869,10 @@ jobs:
       - name: Clean up PostgreSQL integration resources
         if: always()
         run: |
+          AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password 2>/dev/null || true)"
+          AURORA_MIGRATION_DSN="$(cat .secrets/migration-dsn 2>/dev/null || true)"
+          AURORA_APPLICATION_DSN="$(cat .secrets/application-dsn 2>/dev/null || true)"
+          export AURORA_POSTGRES_PASSWORD AURORA_MIGRATION_DSN AURORA_APPLICATION_DSN
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml down --remove-orphans || true
           kind delete cluster --name aurora-postgres-ci || true
           docker volume rm aurora-postgresql-data || true

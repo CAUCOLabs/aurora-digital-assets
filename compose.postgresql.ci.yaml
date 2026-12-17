@@ -1,5 +1,15 @@
 services:
   postgres:
     environment:
-      POSTGRES_PASSWORD: "${AURORA_POSTGRES_PASSWORD:?AURORA_POSTGRES_PASSWORD is required in CI}"
+      POSTGRES_PASSWORD: "${AURORA_POSTGRES_PASSWORD-}"
       POSTGRES_PASSWORD_FILE: null
+  migration:
+    environment:
+      AURORA_MIGRATION_DSN: "${AURORA_MIGRATION_DSN-}"
+      AURORA_MIGRATION_DSN_FILE: null
+      AURORA_POSTGRES_DSN: "${AURORA_APPLICATION_DSN-}"
+      AURORA_POSTGRES_DSN_FILE: null
+  backend:
+    environment:
+      AURORA_POSTGRES_DSN: "${AURORA_APPLICATION_DSN-}"
+      AURORA_POSTGRES_DSN_FILE: null
