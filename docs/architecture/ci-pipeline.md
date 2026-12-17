@@ -466,3 +466,28 @@ production readiness or the absence of security vulnerabilities.
 
 - [Docker Deployment Architecture](docker-deployment.md)
 - [Kubernetes Deployment Architecture](kubernetes-deployment.md)
+
+## PostgreSQL Integration Job
+
+The `postgresql` GitHub Actions job complements the existing SQLite
+validation without changing the default path. It:
+
+- generates ephemeral credentials outside Git;
+- builds the Alpine backend, migration image, PostgreSQL image and
+  frontend image for Linux AMD64;
+- scans the backend and PostgreSQL images with Trivy 0.77.0 across
+  all severities and blocks on critical findings;
+- uploads both JSON reports as workflow artifacts;
+- starts `compose.postgresql.yaml` and waits for the migration job;
+- runs the complete 342-test suite with SQLite tests retaining their
+  default backend and PostgreSQL tests selecting PostgreSQL explicitly;
+- verifies authentication, persistence after PostgreSQL restart and
+  that the backend cannot read the administrative secret;
+- creates a separate kind cluster, loads all four images, creates
+  runtime Secrets and deploys `infra/kubernetes/postgresql`;
+- waits for the migration Job and both application rollouts, then
+  verifies HTTP access through the frontend Service.
+
+The workflow does not publish images, use cloud services, delete
+developer volumes or suppress vulnerability findings. Residual
+non-critical image findings remain visible in the uploaded reports.

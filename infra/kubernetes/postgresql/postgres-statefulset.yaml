@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: aurora-postgres
+  namespace: aurora
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aurora-postgres
+  template:
+    metadata:
+      labels:
+        app: aurora-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: Always
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: aurora-postgres:17.12-local
+          imagePullPolicy: Never
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: aurora
+            - name: POSTGRES_USER
+              value: aurora_admin
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres-password
+            - name: POSTGRES_INITDB_ARGS
+              value: --data-checksums --auth-host=scram-sha-256
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-bootstrap
+              mountPath: /docker-entrypoint-initdb.d/001-bootstrap.sql
+              subPath: bootstrap.sql
+              readOnly: true
+            - name: postgres-password
+              mountPath: /run/secrets/postgres-password
+              subPath: postgres-password
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "aurora_admin", "-d", "aurora"]
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "aurora_admin", "-d", "aurora"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+      volumes:
+        - name: postgres-bootstrap
+          configMap:
+            name: aurora-postgres-bootstrap
+        - name: postgres-password
+          secret:
+            secretName: aurora-postgresql-admin
+            defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: standard
+        resources:
+          requests:
+            storage: 2Gi

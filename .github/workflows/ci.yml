@@ -679,3 +679,181 @@ jobs:
           if docker volume inspect aurora-backend-data >/dev/null 2>&1; then
             docker volume rm aurora-backend-data
           fi
+
+  postgresql:
+    name: PostgreSQL integration
+    needs: [backend, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create ephemeral credentials
+        run: ./infra/postgresql/generate-secrets.sh
+
+      - name: Build PostgreSQL application images
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            -t aurora-backend:0.2.0-alpine \
+            -f backend/Dockerfile backend
+          docker build --platform linux/amd64 \
+            -t aurora-migration:0.3.0-local \
+            -f backend/Dockerfile.migration backend
+          docker compose -f compose.postgresql.yaml build postgres frontend
+
+      - name: Scan PostgreSQL application images with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          image-ref: 'aurora-backend:0.2.0-alpine'
+          scanners: 'vuln'
+          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+          format: 'json'
+          output: '${{ runner.temp }}/aurora-backend-alpine-trivy.json'
+          exit-code: '0'
+          ignore-unfixed: 'false'
+          cache: 'false'
+          timeout: '10m'
+
+      - name: Scan PostgreSQL image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          skip-setup-trivy: 'true'
+          image-ref: 'aurora-postgres:17.12-local'
+          scanners: 'vuln'
+          severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+          format: 'json'
+          output: '${{ runner.temp }}/aurora-postgres-trivy.json'
+          exit-code: '0'
+          ignore-unfixed: 'false'
+          cache: 'false'
+          timeout: '10m'
+
+      - name: Enforce critical vulnerability gate
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          reports = (
+              Path(os.environ["RUNNER_TEMP"]) / "aurora-backend-alpine-trivy.json",
+              Path(os.environ["RUNNER_TEMP"]) / "aurora-postgres-trivy.json",
+          )
+          critical = 0
+          for report_path in reports:
+              report = json.loads(report_path.read_text())
+              findings = [
+                  vulnerability
+                  for result in report["Results"]
+                  for vulnerability in (result.get("Vulnerabilities") or [])
+              ]
+              counts = Counter(item["Severity"] for item in findings)
+              critical += counts["CRITICAL"]
+              print(report_path.name, dict(counts), "findings=", len(findings))
+          if critical:
+              raise SystemExit(f"SECURITY GATE FAILED: {critical} critical findings")
+          print("SECURITY GATE PASSED: no critical findings")
+          PYTHON
+
+      - name: Upload PostgreSQL security reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgresql-container-security-reports
+          path: |
+            ${{ runner.temp }}/aurora-backend-alpine-trivy.json
+            ${{ runner.temp }}/aurora-postgres-trivy.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Start PostgreSQL Compose deployment
+        run: |
+          docker compose -f compose.postgresql.yaml config --quiet
+          docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180
+
+      - name: Run full PostgreSQL regression
+        env:
+          COMPOSE_FILE: compose.postgresql.yaml
+        run: |
+          set -euo pipefail
+          ADMIN_DSN=$(cat .secrets/migration-dsn)
+          APP_DSN=$(cat .secrets/application-dsn)
+          docker compose -f "$COMPOSE_FILE" run --rm \
+            -v "$GITHUB_WORKSPACE/backend/tests:/app/tests:ro" \
+            -v "$GITHUB_WORKSPACE/backend/migrations:/app/migrations:ro" \
+            -v "$GITHUB_WORKSPACE/backend/scripts:/app/scripts:ro" \
+            -e AURORA_POSTGRES_DSN="$APP_DSN" \
+            -e AURORA_MIGRATION_TEST_DSN="$ADMIN_DSN" \
+            -e AURORA_AUTH_TEST_DSN="$APP_DSN" \
+            -e AURORA_AUDIT_TEST_DSN="$APP_DSN" \
+            -e AURORA_REVIEW_TEST_DSN="$APP_DSN" \
+            -e AURORA_ADMIN_TEST_DSN="$APP_DSN" \
+            -e AURORA_ADMIN_TEST_ALLOW_RESET=1 \
+            backend sh -ec 'unset AURORA_POSTGRES_DSN_FILE AURORA_STORAGE_BACKEND; exec python -m unittest discover -s tests -v'
+
+      - name: Verify PostgreSQL Compose persistence and auth
+        run: |
+          set -euo pipefail
+          docker compose -f compose.postgresql.yaml exec -T backend id -u | grep -Fx 10001
+          docker compose -f compose.postgresql.yaml exec -T backend sh -ec \
+            'test ! -e /run/secrets/postgres-password && test -r /run/secrets/application-dsn'
+          docker compose -f compose.postgresql.yaml exec -T postgres \
+            psql -U aurora_admin -d aurora -v ON_ERROR_STOP=1 \
+            -c "CREATE TABLE IF NOT EXISTS core.ci_persistence_probe (token text primary key); TRUNCATE core.ci_persistence_probe; INSERT INTO core.ci_persistence_probe VALUES ('ci-postgresql-persistence');"
+          docker compose -f compose.postgresql.yaml restart postgres
+          docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180 postgres backend frontend
+          docker compose -f compose.postgresql.yaml exec -T postgres \
+            psql -U aurora_admin -d aurora -tAc "SELECT token FROM core.ci_persistence_probe" | grep -Fx ci-postgresql-persistence
+          curl --fail --silent --show-error http://127.0.0.1:8080/healthz
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/health
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/accounts
+
+      - name: Verify PostgreSQL Kubernetes deployment in kind
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aurora-bin"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/aurora-bin/kind"
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/aurora-bin/kubectl"
+          chmod 0755 "$RUNNER_TEMP/aurora-bin/"*
+          export PATH="$RUNNER_TEMP/aurora-bin:$PATH"
+          kind create cluster --name aurora-postgres-ci --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 --wait 180s
+          docker build --platform linux/amd64 -t aurora-frontend:0.1.1-local frontend
+          kind load docker-image aurora-backend:0.2.0-alpine aurora-migration:0.3.0-local aurora-postgres:17.12-local aurora-frontend:0.1.1-local --name aurora-postgres-ci
+          kubectl --context kind-aurora-postgres-ci apply -f infra/kubernetes/namespace.yaml
+          kubectl --context kind-aurora-postgres-ci -n aurora create secret generic aurora-postgresql-admin --from-file=postgres-password=.secrets/postgres-password
+          kubectl --context kind-aurora-postgres-ci -n aurora create secret generic aurora-postgresql-migration --from-file=dsn=.secrets/migration-dsn
+          kubectl --context kind-aurora-postgres-ci -n aurora create secret generic aurora-postgresql-application --from-file=dsn=.secrets/application-dsn
+          kubectl --context kind-aurora-postgres-ci apply -k infra/kubernetes/postgresql
+          kubectl --context kind-aurora-postgres-ci -n aurora rollout status statefulset/aurora-postgres --timeout=180s
+          kubectl --context kind-aurora-postgres-ci -n aurora wait --for=condition=complete job/aurora-postgresql-migration --timeout=180s
+          kubectl --context kind-aurora-postgres-ci -n aurora rollout status deployment/aurora-backend --timeout=180s
+          kubectl --context kind-aurora-postgres-ci -n aurora rollout status deployment/aurora-frontend --timeout=180s
+          kubectl --context kind-aurora-postgres-ci -n aurora get statefulsets,jobs,deployments,pods,services,pvc
+          kubectl --context kind-aurora-postgres-ci -n aurora port-forward --address 127.0.0.1 service/frontend 18080:8080 > "$RUNNER_TEMP/postgresql-k8s-port-forward.log" 2>&1 &
+          PF_PID=$!
+          trap 'kill "$PF_PID" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-delay 2 --retry-connrefused http://127.0.0.1:18080/api/health
+          curl --fail --silent --show-error http://127.0.0.1:18080/api/accounts
+
+      - name: Collect PostgreSQL diagnostics
+        if: always()
+        run: |
+          docker compose -f compose.postgresql.yaml ps || true
+          docker compose -f compose.postgresql.yaml logs --no-color --tail=100 || true
+          kind get clusters || true
+          kubectl --context kind-aurora-postgres-ci get pods -A || true
+
+      - name: Clean up PostgreSQL integration resources
+        if: always()
+        run: |
+          docker compose -f compose.postgresql.yaml down --remove-orphans || true
+          kind delete cluster --name aurora-postgres-ci || true
+          docker volume rm aurora-postgresql-data || true

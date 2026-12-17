@@ -1,24 +1,26 @@
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-RUN apt-get update \
-    && apt-get upgrade -y \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache
 
 WORKDIR /app
 
 COPY requirements.lock.txt .
 
-RUN python -m pip install pip==26.3.1 setuptools==84.1.0 \
-    && python -m pip install -r requirements.lock.txt \
-    && python -m pip check
+RUN python -m pip install --only-binary=:all: \
+        pip==26.3.1 setuptools==84.1.0 \
+    && python -m pip install --only-binary=:all: \
+        -r requirements.lock.txt \
+    && python -m pip check \
+    && python -m pip uninstall -y pip setuptools \
+    && test ! -x /usr/local/bin/pip \
+    && test ! -x /usr/local/bin/pip3
 
-RUN groupadd --gid 10001 aurora \
-    && useradd --uid 10001 --gid 10001 \
-       --no-create-home aurora
+RUN addgroup -S -g 10001 aurora \
+    && adduser -S -D -H -u 10001 -G aurora aurora
 
 COPY --chown=10001:10001 app ./app
 

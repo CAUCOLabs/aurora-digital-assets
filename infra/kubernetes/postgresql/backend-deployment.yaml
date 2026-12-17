@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aurora-backend
+  namespace: aurora
+  labels:
+    app: aurora-backend
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aurora-backend
+  template:
+    metadata:
+      labels:
+        app: aurora-backend
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: aurora-backend:0.2.0-alpine
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: AURORA_STORAGE_BACKEND
+              value: postgresql
+            - name: AURORA_POSTGRES_DSN_FILE
+              value: /run/secrets/application-dsn
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 15
+          volumeMounts:
+            - name: application-dsn
+              mountPath: /run/secrets/application-dsn
+              subPath: dsn
+              readOnly: true
+      volumes:
+        - name: application-dsn
+          secret:
+            secretName: aurora-postgresql-application
+            defaultMode: 0440

@@ -168,18 +168,58 @@ The authentication smoke test was performed before
 the final backend security rebuild. Health and accounts
 API checks were repeated after the final deployment.
 
+## PostgreSQL Alternative
+
+PostgreSQL is available through the separate
+`compose.postgresql.yaml` file. The default `compose.yaml`
+continues to use SQLite and the external `aurora-backend-data`
+volume.
+
+The PostgreSQL profile uses:
+
+- `aurora-postgres:17.12-local` without a published database port;
+- a dedicated `aurora-postgresql-data` volume;
+- private `app` and internal `database` networks;
+- a one-shot migration container that provisions the application
+  login and applies the three checksummed migrations;
+- backend startup only after the migration container succeeds;
+- read-only file secrets, with the administrative secret mounted
+  only by PostgreSQL and the migration job;
+- the Alpine backend image `aurora-backend:0.2.0-alpine`.
+
+Generate local credentials before starting it:
+
+    ./infra/postgresql/generate-secrets.sh
+    docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180
+
+Validated locally on 2026-12-17:
+
+- HTTP health and accounts API through the frontend proxy;
+- demo authentication lifecycle;
+- three migrations applied once and skipped on repeat execution;
+- persistence after PostgreSQL restart;
+- full 342-test regression against PostgreSQL;
+- backend UID 10001 without the administrative secret.
+
+The PostgreSQL image remains a local prototype image. Trivy
+reports residual SQLite and BusyBox findings documented in
+`postgresql-image-security.md`; no findings are suppressed.
+
 ## Current Limitations
 
 - Local development deployment only.
 - Linux ARM64 validated; AMD64 not yet validated.
-- SQLite remains the persistence layer.
+- SQLite remains the default persistence layer; PostgreSQL is an
+  explicit local alternative.
 - Residual image vulnerabilities remain.
 - No production authentication or authorization.
 - No production TLS configuration.
-- No Kubernetes deployment yet.
+- Kubernetes PostgreSQL deployment is validated locally; managed
+  Kubernetes deployment is out of scope.
 - No Terraform-managed infrastructure yet.
 - No Azure deployment yet.
-- No automated container security gate in CI/CD yet.
+- GitHub Actions now scans the PostgreSQL application images and
+  preserves the reports as artifacts.
 - No production observability or high availability.
 
 This infrastructure is a foundation for subsequent

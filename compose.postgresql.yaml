@@ -1,0 +1,90 @@
+services:
+  postgres:
+    build:
+      context: ./infra/postgresql
+    image: aurora-postgres:17.12-local
+    environment:
+      POSTGRES_DB: aurora
+      POSTGRES_USER: aurora_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-host=scram-sha-256
+    secrets:
+      - postgres-password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgresql/bootstrap.sql:/docker-entrypoint-initdb.d/001-bootstrap.sql:ro
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aurora_admin -d aurora"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  migration:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.migration
+    image: aurora-migration:0.3.0-local
+    environment:
+      AURORA_MIGRATION_DSN_FILE: /run/secrets/migration-dsn
+      AURORA_POSTGRES_DSN_FILE: /run/secrets/application-dsn
+    secrets:
+      - migration-dsn
+      - application-dsn
+    networks:
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+    image: aurora-backend:0.2.0-alpine
+    environment:
+      AURORA_STORAGE_BACKEND: postgresql
+      AURORA_POSTGRES_DSN_FILE: /run/secrets/application-dsn
+    secrets:
+      - application-dsn
+    expose:
+      - "8000"
+    networks:
+      - app
+      - database
+    depends_on:
+      migration:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    image: aurora-frontend:0.1.1-local
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - app
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  app:
+  database:
+    internal: true
+
+volumes:
+  postgres-data:
+    name: aurora-postgresql-data
+
+secrets:
+  postgres-password:
+    file: ./.secrets/postgres-password
+  migration-dsn:
+    file: ./.secrets/migration-dsn
+  application-dsn:
+    file: ./.secrets/application-dsn

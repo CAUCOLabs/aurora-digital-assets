@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: aurora-postgresql-migration
+  namespace: aurora
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: aurora-postgresql-migration
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: Always
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-postgres
+          image: aurora-postgres:17.12-local
+          imagePullPolicy: Never
+          command: ["sh", "-ec"]
+          args:
+            - until pg_isready -h postgres -U aurora_admin -d aurora; do sleep 2; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      containers:
+        - name: migration
+          image: aurora-migration:0.3.0-local
+          imagePullPolicy: Never
+          env:
+            - name: AURORA_MIGRATION_DSN_FILE
+              value: /run/secrets/migration-dsn
+            - name: AURORA_POSTGRES_DSN_FILE
+              value: /run/secrets/application-dsn
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: migration-dsn
+              mountPath: /run/secrets/migration-dsn
+              subPath: dsn
+              readOnly: true
+            - name: application-dsn
+              mountPath: /run/secrets/application-dsn
+              subPath: dsn
+              readOnly: true
+      volumes:
+        - name: migration-dsn
+          secret:
+            secretName: aurora-postgresql-migration
+            defaultMode: 0440
+        - name: application-dsn
+          secret:
+            secretName: aurora-postgresql-application
+            defaultMode: 0440

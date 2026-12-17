@@ -1169,6 +1169,37 @@ admin-demo.png
 
 ---
 
+## PostgreSQL Integration
+
+PostgreSQL is now available as an explicit local deployment
+alternative while SQLite remains the default. Use:
+
+    ./infra/postgresql/generate-secrets.sh
+    docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180
+
+The PostgreSQL Compose deployment uses a private database network,
+an independent volume, file-based credentials, a one-shot bootstrap
+and migration job, and an Alpine backend that receives only the
+application DSN. The frontend remains available through the existing
+Nginx proxy.
+
+Kubernetes PostgreSQL resources are available under
+`infra/kubernetes/postgresql`. The overlay contains a non-root
+StatefulSet, PVC, internal Service, migration Job, runtime Secrets,
+probes and a backend init container that waits for the migrated
+schema. SQLite remains the default overlay at `infra/kubernetes`.
+
+Validated locally on 2026-12-17: Compose health, demo authentication,
+idempotent migrations, PostgreSQL persistence after restart, kind
+deployment, frontend proxy access and 342/342 tests against
+PostgreSQL. GitHub Actions includes the same PostgreSQL Compose and
+kind checks plus AMD64 image builds and Trivy report artifacts.
+
+The PostgreSQL image and Alpine backend remain local prototype
+artifacts. Residual non-critical Trivy findings are documented and
+are not suppressed. This project is not certified banking
+infrastructure.
+
 ## Current Limitations
 
 Aurora Digital Assets currently does not include:
