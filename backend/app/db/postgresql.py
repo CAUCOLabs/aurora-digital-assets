@@ -1,20 +1,15 @@
 """PostgreSQL connection management for Aurora."""
 
-import os
-
 import psycopg
 from psycopg.rows import dict_row
+
+from app.core.storage_config import get_postgresql_dsn
 
 
 def get_connection():
     """Open a PostgreSQL connection using application credentials."""
 
-    dsn = os.environ.get("AURORA_POSTGRES_DSN")
-
-    if not dsn or not dsn.strip():
-        raise RuntimeError(
-            "AURORA_POSTGRES_DSN is required"
-        )
+    dsn = get_postgresql_dsn()
 
     return psycopg.connect(
         dsn,

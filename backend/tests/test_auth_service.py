@@ -149,7 +149,7 @@ class TestSQLiteAuthService(
 
         environment_patch = patch.dict(
             os.environ,
-            {"AURORA_AUTH_BACKEND": "sqlite"},
+            {"AURORA_STORAGE_BACKEND": "sqlite"},
         )
 
         environment_patch.start()
@@ -172,7 +172,7 @@ class TestPostgreSQLAuthService(
         environment_patch = patch.dict(
             os.environ,
             {
-                "AURORA_AUTH_BACKEND": "postgresql",
+                "AURORA_STORAGE_BACKEND": "postgresql",
                 "AURORA_POSTGRES_DSN": os.environ[
                     "AURORA_AUTH_TEST_DSN"
                 ],

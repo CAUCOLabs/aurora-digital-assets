@@ -1,8 +1,9 @@
+from app.core.storage_config import get_storage_backend
+
 from datetime import datetime, timedelta, timezone
 from sqlite3 import Row
 from uuid import uuid4
 
-import os
 
 from app.db.database import get_connection as get_sqlite_connection
 from app.db.postgresql import get_connection as get_postgresql_connection
@@ -17,12 +18,7 @@ from app.schemas.auth import (
 
 
 def _auth_backend() -> str:
-    backend = os.environ.get("AURORA_AUTH_BACKEND", "sqlite")
-
-    if backend not in ("sqlite", "postgresql"):
-        raise RuntimeError("Invalid AURORA_AUTH_BACKEND")
-
-    return backend
+    return get_storage_backend()
 
 
 def _get_auth_connection():

@@ -29,8 +29,7 @@ class PostgreSQLReviewDecisionTests(unittest.TestCase):
                 "AURORA_POSTGRES_DSN": os.environ[
                     "AURORA_REVIEW_TEST_DSN"
                 ],
-                "AURORA_REVIEW_BACKEND": "postgresql",
-                "AURORA_AUDIT_BACKEND": "postgresql",
+                "AURORA_STORAGE_BACKEND": "postgresql",
             },
         )
 

@@ -32,8 +32,7 @@ class SQLiteDemoAdminTests(unittest.TestCase):
         environment = patch.dict(
             os.environ,
             {
-                "AURORA_AUDIT_BACKEND": "sqlite",
-                "AURORA_REVIEW_BACKEND": "sqlite",
+                "AURORA_STORAGE_BACKEND": "sqlite",
             },
         )
 

@@ -28,7 +28,7 @@ class TestPostgreSQLAuditService(unittest.TestCase):
         environment = patch.dict(
             os.environ,
             {
-                "AURORA_AUDIT_BACKEND": "postgresql",
+                "AURORA_STORAGE_BACKEND": "postgresql",
                 "AURORA_POSTGRES_DSN": os.environ[
                     "AURORA_AUDIT_TEST_DSN"
                 ],

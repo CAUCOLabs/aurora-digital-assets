@@ -1,5 +1,6 @@
+from app.core.storage_config import get_storage_backend
+
 import json
-import os
 from datetime import datetime, timezone
 from sqlite3 import Row
 
@@ -778,17 +779,7 @@ AGENT_ACTION_TRACEABILITY_SUMMARY = (
 
 
 def _review_backend() -> str:
-    backend = os.environ.get(
-        "AURORA_REVIEW_BACKEND",
-        "sqlite",
-    ).strip().lower()
-
-    if backend not in {"sqlite", "postgresql"}:
-        raise RuntimeError(
-            f"Unsupported review backend: {backend}"
-        )
-
-    return backend
+    return get_storage_backend()
 
 
 class EvidenceReviewConflictError(ValueError):

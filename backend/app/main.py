@@ -71,14 +71,22 @@ from app.api.routes.staff_customer_access import (
 from app.api.routes.withdrawals import router as withdrawals_router
 from app.api.routes import software_delivery_trust
 from app.core.config import settings
+from app.core.storage_config import get_storage_backend
+from app.db.postgresql_startup import validate_postgresql_startup
 from app.db.database import initialize_database
 from app.storage.sqlite_store import init_db
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    initialize_database()
-    init_db()
+    backend = get_storage_backend()
+
+    if backend == "sqlite":
+        initialize_database()
+        init_db()
+    else:
+        validate_postgresql_startup()
+
     yield
 
 

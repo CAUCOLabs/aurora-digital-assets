@@ -1,3 +1,5 @@
+from app.core.storage_config import get_storage_backend
+
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -5,8 +7,6 @@ from datetime import datetime, timezone
 from app.db.postgresql import (
     get_connection as get_postgresql_connection,
 )
-from app.services.audit_service import _audit_backend
-from app.services.review_case_service import _review_backend
 from app.storage import postgresql_demo_store, sqlite_demo_store
 from app.schemas.audit_event import AuditEvent
 from app.schemas.demo_admin import (
@@ -18,15 +18,7 @@ from app.schemas.review_case import ReviewCase
 
 
 def _demo_backend() -> str:
-    audit_backend = _audit_backend()
-    review_backend = _review_backend()
-
-    if audit_backend != review_backend:
-        raise RuntimeError(
-            "Demo administration requires matching audit and review backends"
-        )
-
-    return audit_backend
+    return get_storage_backend()
 
 
 class DemoAdminService:

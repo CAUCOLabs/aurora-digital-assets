@@ -1,5 +1,6 @@
+from app.core.storage_config import get_storage_backend
+
 import json
-import os
 from datetime import datetime, timezone
 from sqlite3 import Row
 from typing import Any
@@ -137,15 +138,7 @@ DEMO_AUDIT_EVENTS = [
 
 
 def _audit_backend() -> str:
-    backend = os.environ.get(
-        "AURORA_AUDIT_BACKEND",
-        "sqlite",
-    )
-
-    if backend not in ("sqlite", "postgresql"):
-        raise RuntimeError("Invalid AURORA_AUDIT_BACKEND")
-
-    return backend
+    return get_storage_backend()
 
 
 class AuditService:
