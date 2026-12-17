@@ -776,9 +776,9 @@ jobs:
 
       - name: Start PostgreSQL Compose deployment
         run: |
-          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml config --quiet
           AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password)"
           export AURORA_POSTGRES_PASSWORD
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml config --quiet
           docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml up -d --wait --wait-timeout 180
 
       - name: Run full PostgreSQL regression
