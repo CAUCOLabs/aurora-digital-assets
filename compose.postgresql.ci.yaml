@@ -1,0 +1,5 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: "${AURORA_POSTGRES_PASSWORD:?AURORA_POSTGRES_PASSWORD is required in CI}"
+      POSTGRES_PASSWORD_FILE: null

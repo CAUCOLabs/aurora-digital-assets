@@ -776,10 +776,10 @@ jobs:
 
       - name: Start PostgreSQL Compose deployment
         run: |
-          docker compose -f compose.postgresql.yaml config --quiet
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml config --quiet
           AURORA_POSTGRES_PASSWORD="$(cat .secrets/postgres-password)"
           export AURORA_POSTGRES_PASSWORD
-          docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml up -d --wait --wait-timeout 180
 
       - name: Run full PostgreSQL regression
         env:
@@ -804,15 +804,15 @@ jobs:
       - name: Verify PostgreSQL Compose persistence and auth
         run: |
           set -euo pipefail
-          docker compose -f compose.postgresql.yaml exec -T backend id -u | grep -Fx 10001
-          docker compose -f compose.postgresql.yaml exec -T backend sh -ec \
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T backend id -u | grep -Fx 10001
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T backend sh -ec \
             'test ! -e /run/secrets/postgres-password && test -r /run/secrets/application-dsn'
-          docker compose -f compose.postgresql.yaml exec -T postgres \
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T postgres \
             psql -U aurora_admin -d aurora -v ON_ERROR_STOP=1 \
             -c "CREATE TABLE IF NOT EXISTS core.ci_persistence_probe (token text primary key); TRUNCATE core.ci_persistence_probe; INSERT INTO core.ci_persistence_probe VALUES ('ci-postgresql-persistence');"
-          docker compose -f compose.postgresql.yaml restart postgres
-          docker compose -f compose.postgresql.yaml up -d --wait --wait-timeout 180 postgres backend frontend
-          docker compose -f compose.postgresql.yaml exec -T postgres \
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml restart postgres
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml up -d --wait --wait-timeout 180 postgres backend frontend
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml exec -T postgres \
             psql -U aurora_admin -d aurora -tAc "SELECT token FROM core.ci_persistence_probe" | grep -Fx ci-postgresql-persistence
           curl --fail --silent --show-error http://127.0.0.1:8080/healthz
           curl --fail --silent --show-error http://127.0.0.1:8080/api/health
@@ -848,14 +848,14 @@ jobs:
       - name: Collect PostgreSQL diagnostics
         if: always()
         run: |
-          docker compose -f compose.postgresql.yaml ps || true
-          docker compose -f compose.postgresql.yaml logs --no-color --tail=100 || true
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml ps || true
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml logs --no-color --tail=100 || true
           kind get clusters || true
           kubectl --context kind-aurora-postgres-ci get pods -A || true
 
       - name: Clean up PostgreSQL integration resources
         if: always()
         run: |
-          docker compose -f compose.postgresql.yaml down --remove-orphans || true
+          docker compose -f compose.postgresql.yaml -f compose.postgresql.ci.yaml down --remove-orphans || true
           kind delete cluster --name aurora-postgres-ci || true
           docker volume rm aurora-postgresql-data || true
