@@ -42,3 +42,6 @@ generated-reports/
 release/
 linkedin_post/
 .venv-audit/
+
+# Local PostgreSQL credentials
+/.secrets/
