@@ -1,0 +1,44 @@
+name: Aurora HA DR integration
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+    paths:
+      - 'infra/postgresql/**'
+      - 'docs/architecture/high-availability-disaster-recovery.md'
+      - 'README.md'
+      - '.github/workflows/ha-dr.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/postgresql/**'
+      - 'docs/architecture/high-availability-disaster-recovery.md'
+      - 'README.md'
+      - '.github/workflows/ha-dr.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aurora-ha-dr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ha-dr:
+    name: PostgreSQL HA/DR laboratory integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Docker runtime information
+        run: |
+          docker version
+          uname -m
+      - name: Run isolated HA/DR integration test
+        run: ./infra/postgresql/ha/run.sh

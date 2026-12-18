@@ -1195,6 +1195,27 @@ deployment, frontend proxy access and 342/342 tests against
 PostgreSQL. GitHub Actions includes the same PostgreSQL Compose and
 kind checks plus AMD64 image builds and Trivy report artifacts.
 
+### HA/DR laboratory reproduction
+
+Run the isolated PostgreSQL high-availability and disaster-recovery
+integration test with:
+
+    ./infra/postgresql/ha/run.sh
+
+The test reuses the pinned hardened PostgreSQL image, creates unique
+ephemeral Docker resources and credentials, verifies physical streaming
+replication and checksums, terminates the primary with `SIGKILL`, confirms it
+is stopped before promoting the standby, performs a write after promotion,
+and independently restores a logical backup. Cleanup is automatic and does
+not address the normal Compose deployment or existing `aurora-ha-*`
+laboratory resources. The test is also available as the dedicated
+`.github/workflows/ha-dr.yml` workflow.
+
+The reported recovery time is an observation from this single-host lab and
+excludes failure detection and infrastructure provisioning. Asynchronous
+replication does not guarantee zero data loss; this test does not claim
+automatic HA, production readiness, or production RPO/RTO guarantees.
+
 The PostgreSQL image and Alpine backend remain local prototype
 artifacts. Residual non-critical Trivy findings are documented and
 are not suppressed. This project is not certified banking
