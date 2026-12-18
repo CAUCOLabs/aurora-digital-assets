@@ -58,13 +58,13 @@ Current implementation includes:
 - Verified database persistence across container and pod replacement
 - Downloadable container security reports
 - Disposable Keycloak OIDC Authorization Code + PKCE integration with backend JWT/JWKS validation
-- Role-based admin endpoint enforcement and synthetic TOTP MFA verification
+- Role-based admin endpoint enforcement; TOTP/MFA integration remains in progress
 
 The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, application-level Kubernetes cluster scanning, real cryptographic operations, or real post-quantum cryptography.
 
 ### Identity and access reproduction
 
-The isolated IAM validation starts a pinned Keycloak 26.8.3 image and a disposable backend with ephemeral administrator credentials. It provisions synthetic test identities, exercises Authorization Code + PKCE, verifies TOTP for the admin identity, checks the admin role boundary, and removes its Compose project and volume on exit:
+The isolated IAM validation starts a pinned Keycloak 26.8.3 image and a disposable backend with ephemeral administrator credentials. It provisions synthetic test identities, exercises Authorization Code + PKCE, checks the admin role boundary, and removes its Compose project and volume on exit:
 
 ```bash
 export AURORA_KEYCLOAK_ADMIN_USERNAME="kc-admin-local"
