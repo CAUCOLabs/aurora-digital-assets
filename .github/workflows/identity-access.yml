@@ -1,0 +1,51 @@
+name: Aurora Identity and Access Management
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - 'backend/**'
+      - 'frontend/src/services/**'
+      - 'compose.iam.yaml'
+      - 'infra/iam/**'
+      - 'docs/architecture/identity-and-access-management.md'
+      - '.github/workflows/identity-access.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/src/services/**'
+      - 'compose.iam.yaml'
+      - 'infra/iam/**'
+      - 'docs/architecture/identity-and-access-management.md'
+      - '.github/workflows/identity-access.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iam:
+    name: Keycloak OIDC and RBAC integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Create ephemeral bootstrap credentials
+        run: |
+          echo "AURORA_KEYCLOAK_ADMIN_USERNAME=kc-admin-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+          echo "AURORA_KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+      - name: Start isolated Keycloak and IAM backend
+        run: |
+          docker compose -p aurora-iam-${GITHUB_RUN_ID} -f compose.iam.yaml up -d --wait --wait-timeout 180 keycloak backend-iam
+          curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8180/realms/aurora/.well-known/openid-configuration
+          curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8181/api/health
+      - name: Execute Authorization Code + PKCE, MFA and RBAC tests
+        run: python3 infra/iam/verify_oidc.py
+      - name: Verify unauthenticated admin rejection
+        run: test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8181/api/admin/demo/status)" = 401
+      - name: Cleanup isolated IAM resources
+        if: always()
+        run: docker compose -p aurora-iam-${GITHUB_RUN_ID} -f compose.iam.yaml down --volumes --remove-orphans

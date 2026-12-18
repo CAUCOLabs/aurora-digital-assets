@@ -1,4 +1,6 @@
 fastapi
 uvicorn[standard]
 pydantic
+PyJWT==2.10.1
+cryptography==45.0.7
 psycopg[binary]==3.3.10

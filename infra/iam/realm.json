@@ -1,0 +1,36 @@
+{
+  "realm": "aurora",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {"name": "customer", "description": "Synthetic customer access"},
+      {"name": "reviewer", "description": "Synthetic review access"},
+      {"name": "auditor", "description": "Synthetic audit read access"},
+      {"name": "admin", "description": "Synthetic local administration"}
+    ]
+  },
+  "clients": [{
+    "clientId": "aurora-web",
+    "name": "Aurora local web client",
+    "publicClient": true,
+    "protocol": "openid-connect",
+    "standardFlowEnabled": true,
+    "directAccessGrantsEnabled": false,
+    "serviceAccountsEnabled": false,
+    "redirectUris": ["http://127.0.0.1:8799/callback", "http://localhost:8799/callback"],
+    "webOrigins": ["http://127.0.0.1:8080", "http://localhost:8080"],
+    "attributes": {"pkce.code.challenge.method": "S256"},
+    "protocolMappers": [{
+      "name": "aurora-api-audience",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper",
+      "config": {
+        "included.client.audience": "aurora-web",
+        "access.token.claim": "true",
+        "id.token.claim": "false"
+      }
+    }]
+  }]
+}

@@ -1,0 +1,88 @@
+# Identity and Access Management
+
+Phase 05 introduces an isolated Keycloak OIDC boundary for the local Aurora
+prototype. Keycloak 26.8.3 is the selected provider: it is the official
+Apache-licensed distribution, supports OpenID Connect authorization-code flow,
+PKCE, TOTP and JWKS rotation, and its verified image manifest contains both
+AMD64 and ARM64 images. The image is pinned in `compose.iam.yaml`.
+
+The provider is not a custom identity implementation. It runs only in the
+isolated `aurora-iam-*` Compose project with its own volume and local HTTP
+port. The existing Aurora databases, volumes and laboratory resources are
+not used or modified. `start-dev`, local HTTP and generated bootstrap
+credentials are restricted to disposable development/integration tests.
+
+## Flow and token handling
+
+```text
+Browser ── Authorization Code + PKCE ──> Keycloak
+   │                                      │
+   │<──────── short-lived code ───────────┘
+   │── backend exchange / session scope ──> sessionStorage token
+   │                                      │
+   └──────── Bearer access token ────────> Aurora API
+```
+
+The frontend PKCE helper stores only a short-lived code verifier and access
+token in `sessionStorage`; it does not use `localStorage` for tokens. The
+backend validates RS256 signatures, issuer, audience, required `sub`/`iat`/
+`exp` claims and expiry. JWKS keys are cached for five minutes and an unknown
+key ID causes one forced refresh, allowing safe signing-key rotation without
+trusting a token-provided key.
+
+The browser integration initially exposed an audience defect: Keycloak issued
+`aud: account` with `azp: aurora-web`, while the API correctly required
+`aud: aurora-web`. The API does not treat `azp` as an audience substitute. The
+realm now contains an explicit `oidc-audience-mapper` for `aurora-web`; verified
+tokens contain both `aurora-web` and `account` audiences and the protected admin
+endpoint returns 200.
+
+The current local test provisions users through the disposable Keycloak
+management interface, then authenticates the application user through the
+authorization-code flow. Browser verification covers the required profile
+attributes, PKCE exchange and admin endpoint access. TOTP enrollment and
+privileged-user MFA remain outstanding integration work; the simulated banking
+mobile approval is not treated as identity-provider MFA.
+
+## Role matrix and route boundary
+
+| Role | Intended access | Administrative demo reset/seed |
+|---|---|---|
+| customer | Own customer-facing resources and permitted simulated actions | Denied |
+| reviewer | Review and evidence workflows | Denied |
+| auditor | Audit read access | Denied |
+| admin | Local administration and demo lifecycle | Allowed |
+
+The backend enforces the admin role on every `/api/admin/demo/*` route. With
+`AURORA_IAM_ENABLED=1`, missing or malformed tokens return 401 and valid
+tokens without `admin` return 403. The frontend cannot grant this access.
+The existing default unit-test mode keeps IAM disabled to preserve isolated
+legacy prototype tests; all IAM Compose and CI integration tests enable it.
+This is an explicit local-test compatibility mode, not a production default.
+
+## Audit and session controls
+
+Denied admin authorization attempts are recorded with the verified token
+subject and a correlation identifier. Passwords, access tokens, refresh
+tokens, TOTP secrets and code verifiers are never written to audit events.
+Keycloak access tokens expire after five minutes in the test realm, and
+logout removes the browser session-scoped token. Refresh-token rotation,
+production session cookies, back-channel logout, recovery/reset assurance,
+TLS, network segmentation, rate limiting and immutable audit storage remain
+deployment work for later phases.
+
+## Reproduction
+
+```sh
+export AURORA_KEYCLOAK_ADMIN_USERNAME="kc-admin-$RANDOM"
+export AURORA_KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+docker compose -p aurora-iam-local -f compose.iam.yaml up -d --wait --wait-timeout 180 keycloak backend-iam
+curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8180/realms/aurora/.well-known/openid-configuration
+python3 infra/iam/verify_oidc.py
+curl --fail --silent --output /dev/null --write-out '%{http_code}\n' http://127.0.0.1:8181/api/admin/demo/status
+docker compose -p aurora-iam-local -f compose.iam.yaml down --volumes --remove-orphans
+```
+
+The expected unauthenticated admin status is 401. The integration script
+prints only pass/fail evidence and synthetic user identifiers; credentials and
+the identity-provider volume are ephemeral.

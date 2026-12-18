@@ -1,0 +1,42 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+    command: start-dev --http-port=8080 --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${AURORA_KEYCLOAK_ADMIN_USERNAME:?set ephemeral admin username}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${AURORA_KEYCLOAK_ADMIN_PASSWORD:?set ephemeral admin password}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://127.0.0.1:8180
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./infra/iam:/opt/keycloak/data/import:ro
+    networks: [iam]
+
+  backend-iam:
+    build:
+      context: ./backend
+    image: aurora-backend:iam-local
+    environment:
+      AURORA_DATA_DIR: /app/data
+      AURORA_IAM_ENABLED: "1"
+      AURORA_OIDC_ISSUER: http://127.0.0.1:8180/realms/aurora
+      AURORA_OIDC_AUDIENCE: aurora-web
+      AURORA_OIDC_JWKS_URL: http://keycloak:8080/realms/aurora/protocol/openid-connect/certs
+    expose: ["8000"]
+    ports:
+      - "127.0.0.1:8181:8000"
+    volumes:
+      - iam-backend-data:/app/data
+    depends_on:
+      keycloak: {condition: service_started}
+    networks: [iam]
+
+networks:
+  iam:
+    # Published localhost ports are required for the disposable test client;
+    # the network remains isolated by the Compose project and no service
+    # publishes a non-loopback address.
+
+volumes:
+  iam-backend-data:

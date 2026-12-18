@@ -57,8 +57,25 @@ Current implementation includes:
 - Automated Docker and Kubernetes integration tests
 - Verified database persistence across container and pod replacement
 - Downloadable container security reports
+- Disposable Keycloak OIDC Authorization Code + PKCE integration with backend JWT/JWKS validation
+- Role-based admin endpoint enforcement and synthetic TOTP MFA verification
 
 The project is still a prototype. It does not use real bank APIs, real customer data, real custody systems, real private keys, real payment execution, real blockchain transactions, real cloud scanning, application-level Kubernetes cluster scanning, real cryptographic operations, or real post-quantum cryptography.
+
+### Identity and access reproduction
+
+The isolated IAM validation starts a pinned Keycloak 26.8.3 image and a disposable backend with ephemeral administrator credentials. It provisions synthetic test identities, exercises Authorization Code + PKCE, verifies TOTP for the admin identity, checks the admin role boundary, and removes its Compose project and volume on exit:
+
+```bash
+export AURORA_KEYCLOAK_ADMIN_USERNAME="kc-admin-local"
+export AURORA_KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+IAM_PROJECT="aurora-iam-local-$$"
+trap 'docker compose -p "$IAM_PROJECT" -f compose.iam.yaml down --volumes --remove-orphans' EXIT
+docker compose -p "$IAM_PROJECT" -f compose.iam.yaml up -d --build --wait --wait-timeout 180 keycloak backend-iam
+python3 infra/iam/verify_oidc.py
+```
+
+See [docs/architecture/identity-and-access-management.md](docs/architecture/identity-and-access-management.md) for the threat boundaries, role matrix, limitations, and CI workflow. This is a local prototype control, not automatic production IAM, certification, or a production security guarantee.
 
 ---
 
