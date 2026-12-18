@@ -49,8 +49,9 @@ function callback() {
   return {server, received:Promise.race([received,new Promise((_,reject) => setTimeout(() => reject(Error('callback timeout')), timeout))])};
 }
 
-async function authenticate(page, user, verifier) {
+async function authenticate(page, user, verifier, forceLogin = false) {
   const query = new URLSearchParams({client_id:'aurora-web',response_type:'code',scope:'openid',redirect_uri:redirect,code_challenge:makeChallenge(verifier),code_challenge_method:'S256'});
+  if (forceLogin) query.set('prompt', 'login');
   await page.goto(kc + '/realms/' + realm + '/protocol/openid-connect/auth?' + query, {waitUntil:'domcontentloaded',timeout});
   await page.locator('input[name="username"]').fill(user.username);
   await page.locator('input[name="password"]').fill(user.password);
@@ -84,11 +85,14 @@ async function exchange(code, verifier) {
     listener = callback();
     await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
     const expectedVerifier = makeVerifier();
-    await authenticate(page,user,expectedVerifier);
+    const negativeContext = await browser.newContext();
+    const negativePage = await negativeContext.newPage();
+    await authenticate(negativePage,user,expectedVerifier,true);
     const negativeCode = (await listener.received).searchParams.get('code');
     const rejected = await exchange(negativeCode,makeVerifier());
     if (rejected.status !== 400) throw Error('incorrect verifier returned HTTP ' + rejected.status);
     console.log('PASS incorrect PKCE verifier rejected with HTTP 400');
+    await negativeContext.close();
   } finally {
     listener.server.close();
     await browser.close();
