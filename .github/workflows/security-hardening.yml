@@ -1,0 +1,177 @@
+name: Aurora Security Engineering
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'infra/postgresql/**'
+      - 'docs/architecture/security-engineering.md'
+      - '.github/workflows/security-hardening.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'infra/postgresql/**'
+      - 'docs/architecture/security-engineering.md'
+      - '.github/workflows/security-hardening.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aurora-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-secrets:
+    name: SAST and secret scanning
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Bandit SAST
+        run: |
+          python -m pip install --no-cache-dir bandit==1.8.6
+          bandit -r backend/app -x '*/tests/*' -f json -o "$RUNNER_TEMP/bandit.json"
+      - name: Frontend lint and dependency audit
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run lint
+          npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit.json"
+      - name: Gitleaks history scan
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP:/out" zricethezav/gitleaks:8.24.2 \
+            detect --source=/repo --log-level=error --redact --report-format sarif \
+            --report-path=/out/gitleaks.sarif
+      - name: Upload static reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-static-reports
+          path: |
+            ${{ runner.temp }}/bandit.json
+            ${{ runner.temp }}/npm-audit.json
+            ${{ runner.temp }}/gitleaks.sarif
+          if-no-files-found: warn
+          retention-days: 30
+
+  images-and-sbom:
+    name: Image scanning and SBOM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Build scoped images
+        run: |
+          docker build --platform linux/amd64 -t aurora-security-backend:0.1 -f backend/Dockerfile backend
+          docker build --platform linux/amd64 -t aurora-security-frontend:0.1 frontend
+          docker build --platform linux/amd64 -t aurora-security-postgres:17.12 -f infra/postgresql/Dockerfile infra/postgresql
+      - name: Run Trivy scan and SBOM generation
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          scan-type: image
+          image-ref: aurora-security-backend:0.1
+          format: cyclonedx
+          output: ${{ runner.temp }}/backend-sbom.json
+          exit-code: '0'
+          ignore-unfixed: 'false'
+          cache: 'false'
+      - name: Generate remaining SBOMs and security reports
+        run: |
+          for image in frontend:0.1 postgres:17.12; do
+            name="${image%%:*}"
+            docker run --rm -v "$RUNNER_TEMP:/out" -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.77.0 image --format cyclonedx --output "/out/${name}-sbom.json" "aurora-security-${image}"
+            docker run --rm -v "$RUNNER_TEMP:/out" -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.77.0 image --format json --output "/out/${name}-trivy.json" "aurora-security-${image}"
+          done
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          for name in ('backend', 'frontend', 'postgres'):
+              path = Path(os.environ['RUNNER_TEMP']) / f'{name}-sbom.json'
+              data = json.loads(path.read_text())
+              assert data.get('bomFormat') == 'CycloneDX'
+              assert isinstance(data.get('components'), list)
+              print(name, 'SBOM components:', len(data['components']))
+          PY
+      - name: Upload SBOM and image reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-sbom-reports
+          path: |
+            ${{ runner.temp }}/backend-sbom.json
+            ${{ runner.temp }}/frontend-sbom.json
+            ${{ runner.temp }}/postgres-sbom.json
+            ${{ runner.temp }}/*-trivy.json
+          if-no-files-found: error
+          retention-days: 30
+
+  dast:
+    name: Isolated DAST regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Create disposable application volume
+        run: docker volume create "aurora-security-${GITHUB_RUN_ID}"
+      - name: Build and start isolated application
+        run: |
+          docker build --platform linux/amd64 -t aurora-security-backend:0.1 -f backend/Dockerfile backend
+          docker build --platform linux/amd64 -t aurora-security-frontend:0.1 frontend
+          export AURORA_SECURITY_VOLUME="aurora-security-${GITHUB_RUN_ID}"
+          docker compose -p "aurora-security-${GITHUB_RUN_ID}" \
+            -f compose.yaml -f compose.security.yaml config --quiet
+          docker compose -p "aurora-security-${GITHUB_RUN_ID}" \
+            -f compose.yaml -f compose.security.yaml up -d --wait --wait-timeout 120
+      - name: Security header and admin boundary regression checks
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -D "$RUNNER_TEMP/headers.txt" http://127.0.0.1:8080/healthz -o /dev/null
+          grep -Fi 'X-Content-Type-Options: nosniff' "$RUNNER_TEMP/headers.txt"
+          grep -Fi 'X-Frame-Options: DENY' "$RUNNER_TEMP/headers.txt"
+          grep -Fi 'Content-Security-Policy:' "$RUNNER_TEMP/headers.txt"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/admin/demo/status)" = 200
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST http://127.0.0.1:8080/api/admin/demo/reset)" = 200
+      - name: OWASP ZAP baseline scan
+        run: |
+          docker run --rm --network host -v "$RUNNER_TEMP:/zap/wrk/:rw" \
+            zaproxy/zap-stable:2.16.1 zap-baseline.py -t http://127.0.0.1:8080 \
+            -J zap.json -r zap.html -I || test "$?" -le 2
+      - name: Upload DAST reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-dast-reports
+          path: |
+            ${{ runner.temp }}/zap.json
+            ${{ runner.temp }}/zap.html
+            ${{ runner.temp }}/headers.txt
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Cleanup isolated application
+        if: always()
+        run: |
+          export AURORA_SECURITY_VOLUME="aurora-security-${GITHUB_RUN_ID}"
+          docker compose -p "aurora-security-${GITHUB_RUN_ID}" \
+            -f compose.yaml -f compose.security.yaml down --remove-orphans || true
+          docker volume rm "aurora-security-${GITHUB_RUN_ID}" || true

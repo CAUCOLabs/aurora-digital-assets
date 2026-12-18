@@ -1,0 +1,12 @@
+services:
+  backend:
+    image: aurora-security-backend:0.1
+    volumes:
+      - security-backend-data:/app/data
+  frontend:
+    image: aurora-security-frontend:0.1
+
+volumes:
+  security-backend-data:
+    external: true
+    name: ${AURORA_SECURITY_VOLUME:?AURORA_SECURITY_VOLUME must be set}

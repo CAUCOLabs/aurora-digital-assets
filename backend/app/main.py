@@ -2,6 +2,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
 
 from app.api.routes.accounts import router as accounts_router
 from app.api.routes.agent_abuse_detection import (
@@ -166,3 +169,21 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Apply browser-facing defense-in-depth headers to every API response."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
