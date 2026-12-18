@@ -42,8 +42,16 @@ jobs:
           docker compose -p aurora-iam-${GITHUB_RUN_ID} -f compose.iam.yaml up -d --wait --wait-timeout 180 keycloak backend-iam
           curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8180/realms/aurora/.well-known/openid-configuration
           curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8181/api/health
-      - name: Execute Authorization Code + PKCE, MFA and RBAC tests
-        run: python3 infra/iam/verify_oidc.py
+      - name: Execute browser Authorization Code + PKCE and RBAC tests
+        run: |
+          docker run --rm --network host \
+            -e AURORA_KEYCLOAK_ADMIN_USERNAME \
+            -e AURORA_KEYCLOAK_ADMIN_PASSWORD \
+            -e KEYCLOAK_BASE=http://127.0.0.1:8180 \
+            -e BACKEND_BASE=http://127.0.0.1:8181 \
+            -v "$GITHUB_WORKSPACE/infra/iam:/work/infra/iam:ro" \
+            mcr.microsoft.com/playwright:v1.58.2-noble \
+            node /work/infra/iam/browser_oidc_test.cjs
       - name: Verify unauthenticated admin rejection
         run: test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8181/api/admin/demo/status)" = 401
       - name: Cleanup isolated IAM resources

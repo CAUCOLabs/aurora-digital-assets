@@ -1,0 +1,96 @@
+const { chromium } = require('playwright');
+const crypto = require('crypto');
+const http = require('http');
+
+const kc = process.env.KEYCLOAK_BASE || 'http://127.0.0.1:8180';
+const api = process.env.BACKEND_BASE || 'http://127.0.0.1:8181';
+const realm = 'aurora';
+const redirect = 'http://127.0.0.1:8799/callback';
+const admin = process.env.AURORA_KEYCLOAK_ADMIN_USERNAME;
+const adminPassword = process.env.AURORA_KEYCLOAK_ADMIN_PASSWORD;
+const timeout = 15000;
+const encoded = (v) => new URLSearchParams(v);
+const random = (n) => crypto.randomBytes(n || 24).toString('base64url');
+const makeVerifier = () => random(32);
+const makeChallenge = (v) => crypto.createHash('sha256').update(v).digest('base64url');
+
+async function adminToken() {
+  let r;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try { r = await fetch(kc + '/realms/master/protocol/openid-connect/token', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:encoded({grant_type:'password',client_id:'admin-cli',username:admin,password:adminPassword})}); break; } catch (error) { if (attempt === 59) throw Error('admin token request failed: ' + error.message); await new Promise((resolve) => setTimeout(resolve, 1000)); }
+  }
+  if (!r.ok) throw Error('admin token HTTP ' + r.status);
+  return (await r.json()).access_token;
+}
+
+async function provision(token) {
+  const username = 'browser-admin-' + random(6);
+  const password = random(18);
+  const user = {username, email:username + '@example.invalid', firstName:'Aurora', lastName:'Integration', enabled:true, emailVerified:true, credentials:[{type:'password',value:password,temporary:false}]};
+  const create = await fetch(kc + '/admin/realms/' + realm + '/users', {method:'POST',headers:{'content-type':'application/json',authorization:'Bearer ' + token},body:JSON.stringify(user)});
+  if (create.status !== 201) throw Error('user creation HTTP ' + create.status);
+  const lookup = await fetch(kc + '/admin/realms/' + realm + '/users?username=' + encodeURIComponent(username), {headers:{authorization:'Bearer ' + token}});
+  const id = (await lookup.json())[0].id;
+  const role = await fetch(kc + '/admin/realms/' + realm + '/roles/admin', {headers:{authorization:'Bearer ' + token}});
+  const map = await fetch(kc + '/admin/realms/' + realm + '/users/' + id + '/role-mappings/realm', {method:'POST',headers:{'content-type':'application/json',authorization:'Bearer ' + token},body:JSON.stringify([await role.json()])});
+  if (map.status !== 204) throw Error('role mapping HTTP ' + map.status);
+  return {username, password};
+}
+
+function callback() {
+  let resolve;
+  const received = new Promise((done) => { resolve = done; });
+  const server = http.createServer((request, response) => {
+    resolve(new URL(request.url, redirect));
+    const body = 'callback received';
+    response.writeHead(200, {'content-type':'text/plain','content-length':String(body.length),'connection':'close'});
+    response.end(body);
+  });
+  return {server, received:Promise.race([received,new Promise((_,reject) => setTimeout(() => reject(Error('callback timeout')), timeout))])};
+}
+
+async function authenticate(page, user, verifier) {
+  const query = new URLSearchParams({client_id:'aurora-web',response_type:'code',scope:'openid',redirect_uri:redirect,code_challenge:makeChallenge(verifier),code_challenge_method:'S256'});
+  await page.goto(kc + '/realms/' + realm + '/protocol/openid-connect/auth?' + query, {waitUntil:'domcontentloaded',timeout});
+  await page.locator('input[name="username"]').fill(user.username);
+  await page.locator('input[name="password"]').fill(user.password);
+  await page.locator('button[type="submit"], input[type="submit"]').first().click();
+}
+
+async function exchange(code, verifier) {
+  return fetch(kc + '/realms/' + realm + '/protocol/openid-connect/token', {method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:encoded({grant_type:'authorization_code',client_id:'aurora-web',code,redirect_uri:redirect,code_verifier:verifier})});
+}
+
+(async () => {
+  if (!admin || !adminPassword) throw Error('ephemeral bootstrap credentials are required');
+  const user = await provision(await adminToken());
+  const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,headless:true,timeout});
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let listener = callback();
+  await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+  try {
+    const validVerifier = makeVerifier();
+    await authenticate(page,user,validVerifier);
+    const validCode = (await listener.received).searchParams.get('code');
+    if (!validCode) throw Error('positive callback lacked code');
+    const valid = await exchange(validCode,validVerifier);
+    if (!valid.ok) throw Error('positive exchange HTTP ' + valid.status);
+    const accessToken = (await valid.json()).access_token;
+    const protectedResponse = await fetch(api + '/api/admin/demo/status',{headers:{authorization:'Bearer ' + accessToken}});
+    if (protectedResponse.status !== 200) throw Error('protected endpoint HTTP ' + protectedResponse.status);
+    console.log('PASS positive PKCE exchange and protected endpoint HTTP 200');
+    listener.server.close();
+    listener = callback();
+    await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+    const expectedVerifier = makeVerifier();
+    await authenticate(page,user,expectedVerifier);
+    const negativeCode = (await listener.received).searchParams.get('code');
+    const rejected = await exchange(negativeCode,makeVerifier());
+    if (rejected.status !== 400) throw Error('incorrect verifier returned HTTP ' + rejected.status);
+    console.log('PASS incorrect PKCE verifier rejected with HTTP 400');
+  } finally {
+    listener.server.close();
+    await browser.close();
+  }
+})().catch((e) => { console.error('FAIL browser OIDC integration: ' + e.message); process.exitCode = 1; });
