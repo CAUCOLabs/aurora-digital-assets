@@ -1,0 +1,11 @@
+title = "Aurora Digital Assets secret scanning policy"
+
+[allowlist]
+description = "Synthetic audit/control identifiers are not credentials. Keep this narrowly scoped to the known identifier namespaces and files."
+paths = [
+  "backend/app/services/cloud_kubernetes_guardrails_service.py",
+  "backend/app/services/infrastructure_security_service.py",
+]
+regexes = [
+  '''\b(?:AUD|CORR|CLOUD|K8S)-[A-Z0-9-]+\b''',
+]

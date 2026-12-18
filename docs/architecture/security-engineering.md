@@ -61,7 +61,9 @@ The dedicated workflow `.github/workflows/security-hardening.yml` runs:
 - Bandit `1.8.6` against Python application code and the existing pinned ESLint
   plus npm audit checks for TypeScript dependencies.
 - Gitleaks `8.24.2` against the working tree and relevant Git history with
-  redacted output.
+  redacted output. Three initial matches were validated as non-secret audit
+  and control identifiers; `gitleaks.toml` allows only those exact identifier
+  namespaces in the two known source files.
 - Trivy `0.77.0` filesystem and image scans, including CycloneDX SBOMs for the
   backend, frontend and PostgreSQL images.
 - OWASP ZAP `2.16.1` baseline scanning only an isolated local deployment,
