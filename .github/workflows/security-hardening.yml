@@ -75,7 +75,7 @@ jobs:
           npm audit --audit-level=high --json > "$RUNNER_TEMP/npm-audit.json"
       - name: Gitleaks history scan
         run: |
-          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP:/out" zricethezav/gitleaks:8.24.2 \
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP:/out" zricethezav/gitleaks:v8.24.2 \
             detect --source=/repo --log-level=error --redact --report-format sarif \
             --report-path=/out/gitleaks.sarif
       - name: Upload static reports
