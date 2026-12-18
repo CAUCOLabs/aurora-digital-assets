@@ -40,8 +40,8 @@ jobs:
       - name: Start isolated Keycloak and IAM backend
         run: |
           docker compose -p aurora-iam-${GITHUB_RUN_ID} -f compose.iam.yaml up -d --wait --wait-timeout 180 keycloak backend-iam
-          curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8180/realms/aurora/.well-known/openid-configuration
-          curl --fail --retry 30 --retry-delay 2 http://127.0.0.1:8181/api/health
+          curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8180/realms/aurora/.well-known/openid-configuration
+          curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8181/api/health
       - name: Execute browser Authorization Code + PKCE and RBAC tests
         run: |
           docker run --rm --network host \
