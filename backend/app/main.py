@@ -82,71 +82,54 @@ from app.services.iam_service import validator
 
 
 PUBLIC_IAM_PATHS = {("GET", "/api/health")}
+_STAFF = frozenset({"reviewer", "admin"})
+_AUDIT = frozenset({"auditor", "admin"})
+_ADMIN = frozenset({"admin"})
+_CUSTOMER = frozenset({"customer", "admin"})
 
-# Every mounted API surface is listed here. Unlisted paths are denied when IAM
-# is enabled; this prevents a newly mounted endpoint from silently becoming
-# accessible to every authenticated role.
-ENDPOINT_POLICY = {
-    "/api/accounts": {"customer", "admin"},
-    "/api/digital-assets": {"customer", "admin"},
-    "/api/custody": {"customer", "admin"},
-    "/api/payments": {"customer", "admin"},
-    "/api/withdrawals": {"customer", "admin"},
-    "/api/bank-access": {"customer", "reviewer", "admin"},
-    "/api/bank-staff": {"reviewer", "admin"},
-    "/api/bank-staff/customer-access": {"reviewer", "admin"},
-    "/api/reports": {"customer", "reviewer", "auditor", "admin"},
-    "/api/review-cases": {"reviewer", "admin"},
-    "/api/audit-events": {"auditor", "admin"},
-    "/api/evidence-packages": {"reviewer", "auditor", "admin"},
-    "/api/financial-crime": {"reviewer", "auditor", "admin"},
-    "/api/compliance-intelligence": {"reviewer", "auditor", "admin"},
-    "/api/risk-operations": {"reviewer", "auditor", "admin"},
-    "/api/operational-resilience": {"reviewer", "auditor", "admin"},
-    "/api/human-approval-integrity": {"reviewer", "admin"},
-    "/api/sensitive-approval": {"reviewer", "admin"},
-    "/api/agent-registry": {"reviewer", "admin"},
-    "/api/agent-passports": {"reviewer", "admin"},
-    "/api/agent-actions": {"reviewer", "admin"},
-    "/api/agent-permissions": {"reviewer", "admin"},
-    "/api/agent-policy-engine": {"reviewer", "admin"},
-    "/api/agent-revocation": {"reviewer", "admin"},
-    "/api/agent-identity-governance": {"reviewer", "admin"},
-    "/api/agent-abuse-detection": {"reviewer", "admin"},
-    "/api/agent-sensitive-action-guard": {"reviewer", "admin"},
-    "/api/ai-threat-defense": {"reviewer", "admin"},
-    "/api/asset-rail-governance": {"reviewer", "admin"},
-    "/api/api-security": {"admin"},
-    "/api/infrastructure-security": {"admin"},
-    "/api/crypto-agility": {"reviewer", "admin"},
-    "/api/cloud-kubernetes-guardrails": {"reviewer", "admin"},
-    "/api/custodian-integration-guardrails": {"reviewer", "admin"},
-    "/api/external-partner-agent-readiness": {"reviewer", "admin"},
-    "/api/secret-exposure-guard": {"admin"},
-    "/api/admin/demo": {"admin"},
-    "/api/auth": set(),
-    "/api/software-delivery-trust": {"admin"},
+# Explicit route templates. `*` matches exactly one path segment. A route or
+# method absent from this table is denied; no permissions are generated from a
+# prefix or inherited by a newly mounted endpoint.
+ROUTE_POLICY = {
+    ("GET", "/api/accounts"): _CUSTOMER,
+    ("GET", "/api/accounts/*/transactions"): _CUSTOMER,
+    ("GET", "/api/accounts/connected-digital-assets"): _CUSTOMER,
+    ("GET", "/api/admin/demo/status"): _ADMIN,
+    ("POST", "/api/admin/demo/reset"): _ADMIN,
+    ("POST", "/api/admin/demo/seed"): _ADMIN,
+    ("GET", "/api/audit-events"): _AUDIT,
+    ("GET", "/api/audit-events/persisted"): _AUDIT,
+    ("GET", "/api/review-cases"): _STAFF,
+    ("GET", "/api/review-cases/persisted"): _STAFF,
+    ("GET", "/api/review-cases/*"): _STAFF,
+    ("POST", "/api/review-cases"): _STAFF,
+    ("POST", "/api/review-cases/*"): _STAFF,
+    ("GET", "/api/reports"): _STAFF,
+    ("GET", "/api/reports/*"): _STAFF,
+    ("POST", "/api/reports/*"): _STAFF,
+    ("GET", "/api/evidence-packages"): _AUDIT | _STAFF,
+    ("GET", "/api/evidence-packages/*"): _AUDIT | _STAFF,
+    ("POST", "/api/evidence-packages/*"): _STAFF,
 }
-
-# Method-specific policy entries are materialized for every mounted surface.
-# A method absent from an entry is denied, even when another method is allowed.
-ENDPOINT_METHOD_POLICY = {
-    prefix: {
-        "GET": frozenset(roles),
-        "POST": frozenset(role for role in roles if role != "auditor"),
-        "PUT": frozenset(role for role in roles if role != "auditor"),
-        "PATCH": frozenset(role for role in roles if role != "auditor"),
-        "DELETE": frozenset({"admin"}) if "admin" in roles else frozenset(),
-    }
-    for prefix, roles in ENDPOINT_POLICY.items()
-}
+for _prefix in ("financial-crime", "compliance-intelligence", "risk-operations", "operational-resilience", "human-approval-integrity", "sensitive-approval", "agent-registry", "agent-passports", "agent-actions", "agent-permissions", "agent-policy-engine", "agent-revocation", "agent-identity-governance", "agent-abuse-detection", "agent-sensitive-action-guard", "ai-threat-defense", "asset-rail-governance", "crypto-agility", "cloud-kubernetes-guardrails", "custodian-integration-guardrails", "external-partner-agent-readiness"):
+    for _method in ("GET", "POST"):
+        ROUTE_POLICY[(_method, f"/api/{_prefix}/*")] = _STAFF
+ROUTE_POLICY.update({
+    ("GET", "/api/api-security/*"): _ADMIN,
+    ("GET", "/api/infrastructure-security/*"): _ADMIN,
+    ("GET", "/api/secret-exposure-guard/*"): _ADMIN,
+    ("GET", "/api/software-delivery-trust/*"): _ADMIN,
+})
 
 
 def _required_roles(path: str, method: str = "GET") -> frozenset[str] | None:
-    matches = [prefix for prefix in ENDPOINT_POLICY if path == prefix or path.startswith(prefix + "/")]
-    if not matches:
-        return None
-    return ENDPOINT_METHOD_POLICY[max(matches, key=len)].get(method)
+    for (allowed_method, template), roles in ROUTE_POLICY.items():
+        if allowed_method != method:
+            continue
+        parts, actual = template.split("/"), path.split("/")
+        if len(parts) == len(actual) and all(a == "*" or a == b for a, b in zip(parts, actual)):
+            return roles
+    return None
 
 
 @asynccontextmanager

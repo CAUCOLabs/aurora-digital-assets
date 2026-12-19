@@ -166,17 +166,6 @@ def require_roles(*allowed_roles: str, require_mfa: bool = False):
     return dependency
 
 
-def require_customer_owner(customer_id: str, identity: Identity = Depends(current_identity)) -> Identity:
-    """Authorize a resource only when its server-side customer binding matches."""
-    if "admin" in identity.roles:
-        return identity
-    if "customer" not in identity.roles:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer role required")
-    if identity.claims.get("customer_id") != customer_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Resource ownership required")
-    return identity
-
-
 def trusted_account_ids(identity: Identity) -> frozenset[str]:
     """Resolve ownership from server configuration keyed by verified OIDC sub."""
     if "admin" in identity.roles:
@@ -186,6 +175,12 @@ def trusted_account_ids(identity: Identity) -> frozenset[str]:
         return frozenset()
     try:
         bindings = json.loads(raw)
+        if not isinstance(bindings, dict) or any(
+            not isinstance(subject, str) or not isinstance(accounts, list)
+            or not accounts or any(not isinstance(account, str) or not account for account in accounts)
+            for subject, accounts in bindings.items()
+        ):
+            return frozenset()
     except (TypeError, ValueError):
         return frozenset()
     values = bindings.get(identity.subject, [])
