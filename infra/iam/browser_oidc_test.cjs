@@ -112,7 +112,21 @@ function waitForCallback(listener) {
   return Promise.race([listener.received, new Promise((_, reject) => setTimeout(() => reject(Error('callback timeout')), timeout))]);
 }
 
+async function startCallback() {
+  const listener = callback();
+  await new Promise((resolve, reject) => {
+    const onError = (error) => reject(Error(`callback listener startup failed: ${error.code || error.message}`));
+    listener.server.once('error', onError);
+    listener.server.listen(8799, '127.0.0.1', () => {
+      listener.server.removeListener('error', onError);
+      resolve();
+    });
+  });
+  return listener;
+}
+
 async function closeCallback(listener) {
+  if (!listener?.server?.listening) return;
   await new Promise((resolve, reject) => listener.server.close((error) => error ? reject(error) : resolve()));
 }
 
@@ -199,8 +213,7 @@ async function logout(refreshToken) {
   const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,headless:true,timeout});
   const context = await browser.newContext();
   const page = await context.newPage();
-  let listener = callback();
-  await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+  let listener = await startCallback();
   try {
     const enrollmentVerifier = makeVerifier();
     const enrollmentState = await authenticate(page,user,enrollmentVerifier);
@@ -219,10 +232,7 @@ async function logout(refreshToken) {
     await closeCallback(listener);
     await context.close();
 
-    listener = callback();
-    await new Promise((resolve,reject) =>
-      listener.server.listen(8799,'127.0.0.1',(e) =>
-        e ? reject(e) : resolve()));
+    listener = await startCallback();
 
     const mfaContext = await browser.newContext();
     const mfaPage = await mfaContext.newPage();
@@ -270,8 +280,7 @@ async function logout(refreshToken) {
     if (unknownKey.status !== 401) throw Error('unknown signing key returned HTTP ' + unknownKey.status);
     console.log('PASS unknown signing key rejected');
     await closeCallback(listener);
-    listener = callback();
-    await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+    listener = await startCallback();
     const lifecycleContext = await browser.newContext();
     const lifecyclePage = await lifecycleContext.newPage();
     const lifecycleVerifier = makeVerifier();
@@ -315,8 +324,8 @@ async function logout(refreshToken) {
     }));
     console.log('PASS positive PKCE exchange and protected endpoint HTTP 200 before logout');
     await lifecycleContext.close();
-    listener = callback();
-    await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+    await closeCallback(listener);
+    listener = await startCallback();
     const expectedVerifier = makeVerifier();
     const negativeContext = await browser.newContext();
     const negativePage = await negativeContext.newPage();
