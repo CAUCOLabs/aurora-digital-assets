@@ -1,18 +1,15 @@
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 from unittest.mock import PropertyMock
 
-try:
-    from fastapi.testclient import TestClient
-except RuntimeError:  # httpx2 is intentionally absent from the locked sandbox image.
-    TestClient = None
+from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.iam_service import Identity, validator
 
 
-@unittest.skipUnless(TestClient is not None, "FastAPI TestClient requires httpx2 in the test environment")
 class IAMHTTPIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.identities = {
@@ -31,7 +28,12 @@ class IAMHTTPIntegrationTests(unittest.TestCase):
         self.validation = patch.object(validator, "validate", side_effect=lambda token: self.identities[token])
         self.validation.start()
         self.addCleanup(self.validation.stop)
-        self.client = TestClient(app)
+        data_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {
+            "AURORA_STORAGE_BACKEND": "sqlite",
+            "AURORA_DATA_DIR": data_dir,
+        }))
+        self.client = self.enterContext(TestClient(app))
 
     def test_explicit_route_and_method_authorization(self):
         self.assertEqual(self.client.get("/api/accounts", headers={"Authorization": "Bearer customer-a"}).status_code, 200)
