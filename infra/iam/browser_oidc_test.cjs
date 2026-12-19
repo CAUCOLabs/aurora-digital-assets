@@ -50,12 +50,14 @@ function callback() {
 }
 
 async function authenticate(page, user, verifier, forceLogin = false) {
-  const query = new URLSearchParams({client_id:'aurora-web',response_type:'code',scope:'openid',redirect_uri:redirect,code_challenge:makeChallenge(verifier),code_challenge_method:'S256'});
+  const state = random(24);
+  const query = new URLSearchParams({client_id:'aurora-web',response_type:'code',scope:'openid',redirect_uri:redirect,state,code_challenge:makeChallenge(verifier),code_challenge_method:'S256'});
   if (forceLogin) query.set('prompt', 'login');
   await page.goto(kc + '/realms/' + realm + '/protocol/openid-connect/auth?' + query, {waitUntil:'domcontentloaded',timeout});
   await page.locator('input[name="username"]').fill(user.username);
   await page.locator('input[name="password"]').fill(user.password);
   await page.locator('button[type="submit"], input[type="submit"]').first().click();
+  return state;
 }
 
 async function exchange(code, verifier) {
@@ -72,8 +74,10 @@ async function exchange(code, verifier) {
   await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
   try {
     const validVerifier = makeVerifier();
-    await authenticate(page,user,validVerifier);
-    const validCode = (await listener.received).searchParams.get('code');
+    const validState = await authenticate(page,user,validVerifier);
+    const validCallback = await listener.received;
+    if (validCallback.searchParams.get('state') !== validState) throw Error('positive callback state mismatch');
+    const validCode = validCallback.searchParams.get('code');
     if (!validCode) throw Error('positive callback lacked code');
     const valid = await exchange(validCode,validVerifier);
     if (!valid.ok) throw Error('positive exchange HTTP ' + valid.status);
@@ -87,8 +91,10 @@ async function exchange(code, verifier) {
     const expectedVerifier = makeVerifier();
     const negativeContext = await browser.newContext();
     const negativePage = await negativeContext.newPage();
-    await authenticate(negativePage,user,expectedVerifier,true);
-    const negativeCode = (await listener.received).searchParams.get('code');
+    const negativeState = await authenticate(negativePage,user,expectedVerifier,true);
+    const negativeCallback = await listener.received;
+    if (negativeCallback.searchParams.get('state') !== negativeState) throw Error('negative callback state mismatch');
+    const negativeCode = negativeCallback.searchParams.get('code');
     const rejected = await exchange(negativeCode,makeVerifier());
     if (rejected.status !== 400) throw Error('incorrect verifier returned HTTP ' + rejected.status);
     console.log('PASS incorrect PKCE verifier rejected with HTTP 400');
