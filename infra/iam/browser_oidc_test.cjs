@@ -65,6 +65,16 @@ async function rotateSigningKey(token, originalKid) {
   return {oldProvider, realmData, originalKid};
 }
 
+async function configureIsolatedLifetime(token) {
+  const response = await adminJson(token, '/admin/realms/' + realm);
+  if (!response.ok) throw Error('realm lifetime read HTTP ' + response.status);
+  const current = await response.json();
+  if (current.accessTokenLifespan !== 300) throw Error('normal realm access-token lifetime is not 300 seconds');
+  const update = await adminJson(token, '/admin/realms/' + realm, {method:'PUT', body:JSON.stringify({...current, accessTokenLifespan:10})});
+  if (!update.ok) throw Error('isolated lifetime update HTTP ' + update.status);
+  console.log('PASS normal realm lifetime 300 seconds; isolated test lifetime set to 10 seconds');
+}
+
 async function retireSigningKey(token, provider) {
   if (!provider) throw Error('original signing key provider was not found');
   const retired = {...provider, config:{...provider.config, enabled:['false'], active:['false']}};
@@ -184,6 +194,7 @@ async function logout(refreshToken) {
 (async () => {
   if (!admin || !adminPassword) throw Error('ephemeral bootstrap credentials are required');
   const bootstrapToken = await adminToken();
+  await configureIsolatedLifetime(bootstrapToken);
   const user = await provision(bootstrapToken);
   const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,headless:true,timeout});
   const context = await browser.newContext();
@@ -224,18 +235,18 @@ async function logout(refreshToken) {
     if (!validCode) throw Error('positive callback lacked code');
     const valid = await exchange(validCode,validVerifier);
     if (!valid.ok) throw Error('positive exchange HTTP ' + valid.status);
-    const tokenSet = await valid.json();
-    const accessToken = tokenSet.access_token;
-    if (!tokenSet.refresh_token) throw Error('authorization response lacked refresh token');
-    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
-    const bearer = {headers:{authorization:'Bearer ' + accessToken}};
-    const originalKid = tokenKid(accessToken);
+    const signingSession = await valid.json();
+    if (!signingSession.refresh_token) throw Error('authorization response lacked refresh token');
+    const originalAccessToken = signingSession.access_token;
+    const originalKid = tokenKid(originalAccessToken);
     const rotation = await rotateSigningKey(bootstrapToken, originalKid);
     let rotatedSet;
+    let latestSigningRefreshToken = signingSession.refresh_token;
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      const candidate = await refresh(tokenSet.refresh_token);
+      const candidate = await refresh(latestSigningRefreshToken);
       if (candidate.ok) {
         const candidateSet = await candidate.json();
+        latestSigningRefreshToken = candidateSet.refresh_token;
         if (tokenKid(candidateSet.access_token) !== originalKid) { rotatedSet = candidateSet; break; }
       }
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -245,49 +256,65 @@ async function logout(refreshToken) {
     const rotatedResponse = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + rotatedSet.access_token}});
     if (rotatedResponse.status !== 200) throw Error('backend rejected rotated-key token with HTTP ' + rotatedResponse.status);
     console.log('PASS backend accepted rotated-key token without restart');
-    const oldWhilePublished = await fetch(api + '/api/admin/demo/status', bearer);
+    const oldWhilePublished = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + originalAccessToken}});
     if (oldWhilePublished.status !== 200) throw Error('backend rejected old-key token while old key was published');
     await retireSigningKey(bootstrapToken, rotation.oldProvider);
-    const oldAfterRetirement = await fetch(api + '/api/admin/demo/status', bearer);
+    const oldAfterRetirement = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + originalAccessToken}});
     if (![200, 401].includes(oldAfterRetirement.status)) throw Error('unexpected old-key status after retirement: ' + oldAfterRetirement.status);
     console.log('PASS old-key retirement observed HTTP ' + oldAfterRetirement.status + ' (JWKS cache may retain it for up to five minutes)');
-    const tampered = accessToken.split('.');
+    const tampered = originalAccessToken.split('.');
     const header = JSON.parse(Buffer.from(tampered[0], 'base64url').toString());
     header.kid = 'unknown-phase05c-kid';
     tampered[0] = Buffer.from(JSON.stringify(header)).toString('base64url').replace(/=/g,'');
     const unknownKey = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + tampered.join('.') }});
     if (unknownKey.status !== 401) throw Error('unknown signing key returned HTTP ' + unknownKey.status);
     console.log('PASS unknown signing key rejected');
-    const beforeLogout = await fetch(api + '/api/admin/demo/status', bearer);
-    if (beforeLogout.status !== 200) throw Error('access token rejected before logout with HTTP ' + beforeLogout.status);
-    console.log('PASS access token accepted before logout');
-    const rotated = await refresh(rotatedSet.refresh_token);
-    if (!rotated.ok) throw Error('refresh rotation HTTP ' + rotated.status);
-    rotatedSet = await rotated.json();
-    if (!rotatedSet.refresh_token || rotatedSet.refresh_token === tokenSet.refresh_token) throw Error('refresh token was not rotated');
-    const reused = await refresh(rotatedSet.refresh_token);
+    await closeCallback(listener);
+    listener = callback();
+    await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
+    const lifecycleContext = await browser.newContext();
+    const lifecyclePage = await lifecycleContext.newPage();
+    const lifecycleVerifier = makeVerifier();
+    const lifecycleState = await authenticate(lifecyclePage,user,lifecycleVerifier,true);
+    const lifecycleCallback = await waitForCallback(listener);
+    if (lifecycleCallback.searchParams.get('state') !== lifecycleState) throw Error('lifecycle callback state mismatch');
+    const lifecycleExchange = await exchange(lifecycleCallback.searchParams.get('code'), lifecycleVerifier);
+    if (!lifecycleExchange.ok) throw Error('lifecycle exchange HTTP ' + lifecycleExchange.status);
+    const lifecycleInitial = await lifecycleExchange.json();
+    const consumedRefreshToken = lifecycleInitial.refresh_token;
+    const lifecycleRotatedResponse = await refresh(consumedRefreshToken);
+    if (!lifecycleRotatedResponse.ok) throw Error('refresh rotation HTTP ' + lifecycleRotatedResponse.status);
+    const lifecycleRotated = await lifecycleRotatedResponse.json();
+    if (!lifecycleRotated.refresh_token || lifecycleRotated.refresh_token === consumedRefreshToken) throw Error('refresh token was not rotated');
+    const reused = await refresh(consumedRefreshToken);
     if (reused.status !== 400) throw Error('reused refresh token returned HTTP ' + reused.status);
     console.log('PASS refresh token rotation and reuse rejection');
-    const logoutResponse = await logout(rotatedSet.refresh_token);
+    const logoutAccessToken = lifecycleRotated.access_token;
+    const logoutClaims = JSON.parse(Buffer.from(logoutAccessToken.split('.')[1], 'base64url').toString());
+    const logoutBearer = {headers:{authorization:'Bearer ' + logoutAccessToken}};
+    const beforeLogout = await fetch(api + '/api/admin/demo/status', logoutBearer);
+    if (beforeLogout.status !== 200) throw Error('fresh access token rejected before logout with HTTP ' + beforeLogout.status);
+    console.log('PASS fresh access token accepted before logout');
+    const logoutResponse = await logout(lifecycleRotated.refresh_token);
     if (!logoutResponse.ok) throw Error('Keycloak logout HTTP ' + logoutResponse.status);
-    const afterLogout = await refresh(rotatedSet.refresh_token);
+    const afterLogout = await refresh(lifecycleRotated.refresh_token);
     if (afterLogout.status !== 400) throw Error('refresh token survived logout with HTTP ' + afterLogout.status);
     console.log('PASS Keycloak logout revoked refresh token');
-    const immediatelyAfterLogout = await fetch(api + '/api/admin/demo/status', bearer);
+    const immediatelyAfterLogout = await fetch(api + '/api/admin/demo/status', logoutBearer);
     if (immediatelyAfterLogout.status !== 200) throw Error('access token was revoked before expiration with HTTP ' + immediatelyAfterLogout.status);
     console.log('PASS access token remained valid immediately after logout');
-    const remaining = Math.max(0, claims.exp * 1000 - Date.now() + 1000);
+    const remaining = Math.max(0, logoutClaims.exp * 1000 - Date.now() + 1000);
     await new Promise(resolve => setTimeout(resolve, remaining));
-    const afterExpiry = await fetch(api + '/api/admin/demo/status', bearer);
+    const afterExpiry = await fetch(api + '/api/admin/demo/status', logoutBearer);
     if (afterExpiry.status !== 401) throw Error('expired access token returned HTTP ' + afterExpiry.status);
     console.log('PASS access token rejected after expiration; revocation window is bounded by exp');
     console.log('OIDC assurance:', JSON.stringify({
-      amr: claims.amr ?? null,
-      acr: claims.acr ?? null,
-      roles: claims.realm_access?.roles ?? []
+      amr: logoutClaims.amr ?? null,
+      acr: logoutClaims.acr ?? null,
+      roles: logoutClaims.realm_access?.roles ?? []
     }));
     console.log('PASS positive PKCE exchange and protected endpoint HTTP 200 before logout');
-    await closeCallback(listener);
+    await lifecycleContext.close();
     listener = callback();
     await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
     const expectedVerifier = makeVerifier();
