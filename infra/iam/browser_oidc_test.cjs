@@ -15,8 +15,13 @@ const makeVerifier = () => random(32);
 const makeChallenge = (v) => crypto.createHash('sha256').update(v).digest('base64url');
 const totp = (secret, now = Date.now()) => {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const bits = secret.replace(/=+$/,'').toUpperCase().split('').map((c) => alphabet.indexOf(c).toString(2).padStart(5,'0')).join('');
-  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const normalized = secret.replace(/\s/g, '').toUpperCase();
+  if (!/^[A-Z2-7]+={0,6}$/.test(normalized) || normalized.replace(/=+$/, '').length < 16) throw Error('Keycloak returned invalid TOTP Base32 data');
+  const unpadded = normalized.replace(/=+$/, '');
+  const bits = unpadded.split('').map((c) => alphabet.indexOf(c).toString(2).padStart(5,'0')).join('');
+  const bytes = bits.match(/.{8}/g);
+  if (!bytes) throw Error('Keycloak returned incomplete TOTP Base32 data');
+  const key = Buffer.from(bytes.map((b) => parseInt(b, 2)));
   const counter = Math.floor(now / 1000 / 30);
   const counterBuffer = Buffer.alloc(8); counterBuffer.writeBigUInt64BE(BigInt(counter));
   const digest = crypto.createHmac('sha1', key).update(counterBuffer).digest();
@@ -56,7 +61,33 @@ function callback() {
     response.writeHead(200, {'content-type':'text/plain','content-length':String(body.length),'connection':'close'});
     response.end(body);
   });
-  return {server, received:Promise.race([received,new Promise((_,reject) => setTimeout(() => reject(Error('callback timeout')), timeout))])};
+  return {server, received};
+}
+
+function waitForCallback(listener) {
+  return Promise.race([listener.received, new Promise((_, reject) => setTimeout(() => reject(Error('callback timeout')), timeout))]);
+}
+
+async function closeCallback(listener) {
+  await new Promise((resolve, reject) => listener.server.close((error) => error ? reject(error) : resolve()));
+}
+
+async function formError(page) {
+  const error = page.locator('#input-error, .alert-error, .kc-feedback-text, [role="alert"]');
+  if (!await error.count()) return null;
+  const text = (await error.first().innerText()).trim();
+  return text || 'Keycloak authentication form error';
+}
+
+async function waitForStage(page, selector, name) {
+  try {
+    await page.locator(selector).first().waitFor({state:'visible', timeout});
+    return true;
+  } catch (error) {
+    const message = await formError(page);
+    if (message) throw Error(`Keycloak ${name} failed: ${message}`);
+    return false;
+  }
 }
 
 async function authenticate(page, user, verifier, forceLogin = false) {
@@ -64,21 +95,31 @@ async function authenticate(page, user, verifier, forceLogin = false) {
   const query = new URLSearchParams({client_id:'aurora-web',response_type:'code',scope:'openid',redirect_uri:redirect,state,code_challenge:makeChallenge(verifier),code_challenge_method:'S256'});
   if (forceLogin) query.set('prompt', 'login');
   await page.goto(kc + '/realms/' + realm + '/protocol/openid-connect/auth?' + query, {waitUntil:'domcontentloaded',timeout});
+  await page.locator('input[name="username"]').waitFor({state:'visible', timeout});
+  console.log('PASS Keycloak login form loaded');
   await page.locator('input[name="username"]').fill(user.username);
   await page.locator('input[name="password"]').fill(user.password);
   await page.locator('button[type="submit"], input[type="submit"]').first().click();
-  if (!user.totpSecret && await page.locator('input[name="totpSecret"]').count()) {
+  await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
+  if (!user.totpSecret && await waitForStage(page, 'input[name="totpSecret"]', 'TOTP enrollment')) {
     user.totpSecret = await page.locator('input[name="totpSecret"]').inputValue();
     if (!user.totpSecret) throw Error('Keycloak TOTP enrollment did not expose a secret');
     const label = page.locator('input[name="userLabel"]');
     if (await label.count()) await label.fill('Aurora browser integration');
     await page.locator('input[name="totp"]').fill(totp(user.totpSecret));
     await page.locator('button[type="submit"], input[type="submit"]').first().click();
-    console.log('PASS real Keycloak TOTP enrollment completed');
+    await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
+    const enrollmentError = await formError(page);
+    if (enrollmentError) throw Error(`Keycloak TOTP enrollment failed: ${enrollmentError}`);
+    console.log('PASS real Keycloak TOTP enrollment confirmed');
   }
-  if (user.totpSecret && await page.locator('input[name="otp"]').count()) {
+  if (user.totpSecret && await waitForStage(page, 'input[name="otp"]', 'OTP challenge')) {
     await page.locator('input[name="otp"]').fill(totp(user.totpSecret));
     await page.locator('button[type="submit"], input[type="submit"]').first().click();
+    await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
+    const otpError = await formError(page);
+    if (otpError) throw Error(`Keycloak OTP challenge failed: ${otpError}`);
+    console.log('PASS Keycloak OTP challenge completed');
   }
   return state;
 }
@@ -98,7 +139,7 @@ async function exchange(code, verifier) {
   try {
     const validVerifier = makeVerifier();
     const validState = await authenticate(page,user,validVerifier);
-    const validCallback = await listener.received;
+    const validCallback = await waitForCallback(listener);
     if (validCallback.searchParams.get('state') !== validState) throw Error('positive callback state mismatch');
     const validCode = validCallback.searchParams.get('code');
     if (!validCode) throw Error('positive callback lacked code');
@@ -108,14 +149,14 @@ async function exchange(code, verifier) {
     const protectedResponse = await fetch(api + '/api/admin/demo/status',{headers:{authorization:'Bearer ' + accessToken}});
     if (protectedResponse.status !== 200) throw Error('protected endpoint HTTP ' + protectedResponse.status);
     console.log('PASS positive PKCE exchange and protected endpoint HTTP 200');
-    listener.server.close();
+    await closeCallback(listener);
     listener = callback();
     await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
     const expectedVerifier = makeVerifier();
     const negativeContext = await browser.newContext();
     const negativePage = await negativeContext.newPage();
     const negativeState = await authenticate(negativePage,user,expectedVerifier,true);
-    const negativeCallback = await listener.received;
+    const negativeCallback = await waitForCallback(listener);
     if (negativeCallback.searchParams.get('state') !== negativeState) throw Error('negative callback state mismatch');
     const negativeCode = negativeCallback.searchParams.get('code');
     const rejected = await exchange(negativeCode,makeVerifier());
@@ -123,7 +164,7 @@ async function exchange(code, verifier) {
     console.log('PASS incorrect PKCE verifier rejected with HTTP 400');
     await negativeContext.close();
   } finally {
-    listener.server.close();
+    await closeCallback(listener).catch(() => {});
     await browser.close();
   }
 })().catch((e) => { console.error('FAIL browser OIDC integration: ' + e.message); process.exitCode = 1; });
