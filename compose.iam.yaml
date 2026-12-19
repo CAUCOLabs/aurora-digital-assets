@@ -6,7 +6,7 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${AURORA_KEYCLOAK_ADMIN_USERNAME:?set ephemeral admin username}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${AURORA_KEYCLOAK_ADMIN_PASSWORD:?set ephemeral admin password}
       KC_HEALTH_ENABLED: "true"
-      KC_HOSTNAME: http://127.0.0.1:8180
+      KC_HOSTNAME: http://keycloak:8080
     ports:
       - "127.0.0.1:8180:8080"
     volumes:
@@ -20,7 +20,7 @@ services:
     environment:
       AURORA_DATA_DIR: /app/data
       AURORA_IAM_ENABLED: "1"
-      AURORA_OIDC_ISSUER: http://127.0.0.1:8180/realms/aurora
+      AURORA_OIDC_ISSUER: http://keycloak:8080/realms/aurora
       AURORA_OIDC_AUDIENCE: aurora-web
       AURORA_OIDC_JWKS_URL: http://keycloak:8080/realms/aurora/protocol/openid-connect/certs
     expose: ["8000"]
