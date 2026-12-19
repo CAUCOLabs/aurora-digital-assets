@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+import os
 from dataclasses import dataclass
 from urllib.request import Request, urlopen
 
@@ -174,3 +175,18 @@ def require_customer_owner(customer_id: str, identity: Identity = Depends(curren
     if identity.claims.get("customer_id") != customer_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Resource ownership required")
     return identity
+
+
+def trusted_account_ids(identity: Identity) -> frozenset[str]:
+    """Resolve ownership from server configuration keyed by verified OIDC sub."""
+    if "admin" in identity.roles:
+        return frozenset()
+    raw = os.getenv("AURORA_CUSTOMER_ACCOUNT_BINDINGS", "")
+    if not raw:
+        return frozenset()
+    try:
+        bindings = json.loads(raw)
+    except (TypeError, ValueError):
+        return frozenset()
+    values = bindings.get(identity.subject, [])
+    return frozenset(value for value in values if isinstance(value, str))

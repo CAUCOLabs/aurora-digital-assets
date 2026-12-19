@@ -6,7 +6,7 @@ from app.schemas.account import (
     ConnectedDigitalAssetBalance,
 )
 from app.services.account_service import AccountService
-from app.services.iam_service import Identity, current_identity
+from app.services.iam_service import Identity, current_identity, trusted_account_ids
 
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -28,8 +28,6 @@ def list_connected_digital_asset_balances(identity: Identity = Depends(current_i
 
 @router.get("/{account_id}/transactions", response_model=list[BankTransaction])
 def list_account_transactions(account_id: str, identity: Identity = Depends(current_identity)) -> list[BankTransaction]:
-    if "admin" not in identity.roles and identity.claims.get("account_ids", []) and account_id not in identity.claims["account_ids"]:
-        raise HTTPException(status_code=403, detail="Resource ownership required")
-    if "customer" in identity.roles and "admin" not in identity.roles and account_id not in identity.claims.get("account_ids", []):
+    if "customer" in identity.roles and "admin" not in identity.roles and account_id not in trusted_account_ids(identity):
         raise HTTPException(status_code=403, detail="Resource ownership required")
     return account_service.list_account_transactions(account_id)

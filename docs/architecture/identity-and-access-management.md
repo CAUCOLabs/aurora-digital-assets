@@ -95,12 +95,19 @@ software-delivery trust. `/api/auth/*` is explicitly denied when IAM is on.
 Any `/api` path not in the policy is denied rather than inheriting a broad
 authenticated-role default.
 
-Customer resource access requires a verified token `customer_id` or
-`account_ids` binding. The backend never accepts a request-body owner or
-customer identifier as proof of ownership. A customer without an established
-server-side binding receives no resources and receives 403 for direct resource
-access. Admin access is separately MFA-gated and is the only staff role that
-can bypass customer ownership for operational support.
+Method policy is also explicit: `GET` permits the listed read roles; `POST`,
+`PUT`, and `PATCH` exclude auditors; `DELETE` is admin-only. A method absent
+from a policy entry is denied. Review-case lifecycle actor and reviewer fields
+are overwritten with the validated OIDC subject, so request-body impersonation
+cannot change audit attribution.
+
+Customer resource access requires a server-side `AURORA_CUSTOMER_ACCOUNT_BINDINGS`
+mapping keyed by the verified OIDC `sub`. The backend does not use a client
+request field or arbitrary token `account_ids` claim as proof of ownership. A
+customer without an established server-side binding receives no resources and
+receives 403 for direct resource access. Admin access is separately MFA-gated
+and is the only staff role that can bypass customer ownership for operational
+support.
 
 Legacy `/api/auth/*` endpoints are not an authentication bypass when IAM is
 enabled. They remain available only for the documented local prototype mode

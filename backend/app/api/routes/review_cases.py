@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from psycopg import Connection
 
 from app.db.postgresql import get_connection as get_postgresql_connection
@@ -22,6 +22,7 @@ from app.services.review_case_service import (
     _review_backend,
     review_case_service,
 )
+from app.services.iam_service import Identity, current_identity
 
 
 router = APIRouter(prefix="/review-cases", tags=["review cases"])
@@ -79,11 +80,12 @@ def get_review_case_lifecycle(case_id: str) -> ReviewCaseLifecycleSummary:
 def transition_review_case_lifecycle(
     case_id: str,
     request: ReviewCaseLifecycleTransitionRequest,
+    identity: Identity = Depends(current_identity),
 ) -> ReviewCaseLifecycleTransitionResponse:
     return review_case_service.transition_lifecycle(
         case_id=case_id,
         target_status=request.target_status,
-        reviewer_id=request.reviewer_id,
+        reviewer_id=identity.subject,
         decision_note=request.decision_note,
         mitigation_action=request.mitigation_action,
         evidence_package_id=request.evidence_package_id,
@@ -95,11 +97,12 @@ def transition_review_case_lifecycle(
 def add_review_case_lifecycle_action(
     case_id: str,
     request: ReviewCaseActionRequest,
+    identity: Identity = Depends(current_identity),
 ) -> ReviewCaseAction:
     return review_case_service.add_lifecycle_action(
         case_id=case_id,
         action_type=request.action_type,
-        actor_id=request.actor_id,
+        actor_id=identity.subject,
         note=request.note,
     )
 
@@ -111,10 +114,11 @@ def add_review_case_lifecycle_action(
 def close_review_case_lifecycle(
     case_id: str,
     request: ReviewCaseCloseRequest,
+    identity: Identity = Depends(current_identity),
 ) -> ReviewCaseLifecycleTransitionResponse:
     return review_case_service.close_lifecycle_case(
         case_id=case_id,
-        reviewer_id=request.reviewer_id,
+        reviewer_id=identity.subject,
         decision_note=request.decision_note,
         final_decision=request.final_decision,
         evidence_package_id=request.evidence_package_id,

@@ -128,12 +128,25 @@ ENDPOINT_POLICY = {
     "/api/software-delivery-trust": {"admin"},
 }
 
+# Method-specific policy entries are materialized for every mounted surface.
+# A method absent from an entry is denied, even when another method is allowed.
+ENDPOINT_METHOD_POLICY = {
+    prefix: {
+        "GET": frozenset(roles),
+        "POST": frozenset(role for role in roles if role != "auditor"),
+        "PUT": frozenset(role for role in roles if role != "auditor"),
+        "PATCH": frozenset(role for role in roles if role != "auditor"),
+        "DELETE": frozenset({"admin"}) if "admin" in roles else frozenset(),
+    }
+    for prefix, roles in ENDPOINT_POLICY.items()
+}
 
-def _required_roles(path: str) -> frozenset[str] | None:
+
+def _required_roles(path: str, method: str = "GET") -> frozenset[str] | None:
     matches = [prefix for prefix in ENDPOINT_POLICY if path == prefix or path.startswith(prefix + "/")]
     if not matches:
         return None
-    return frozenset(ENDPOINT_POLICY[max(matches, key=len)])
+    return ENDPOINT_METHOD_POLICY[max(matches, key=len)].get(method)
 
 
 @asynccontextmanager
@@ -239,7 +252,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 identity = validator.validate(credentials[7:].strip())
             except Exception:
                 return JSONResponse({"detail": "Invalid access token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-            required_roles = _required_roles(request.url.path)
+            required_roles = _required_roles(request.url.path, request.method)
             if required_roles is None or not identity.roles.intersection(required_roles):
                 return JSONResponse({"detail": "Insufficient role"}, status_code=403)
             if required_roles == {"admin"} and not identity.mfa_satisfied:

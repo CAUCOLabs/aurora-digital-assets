@@ -3,14 +3,14 @@ from app.schemas.account import (
     BankTransaction,
     ConnectedDigitalAssetBalance,
 )
-from app.services.iam_service import Identity
+from app.services.iam_service import Identity, trusted_account_ids
 
 
 class AccountService:
     """Provides simulated account data for the banking prototype."""
 
     def list_accounts(self, identity: Identity | None = None) -> list[BankAccount]:
-        if identity and "customer" in identity.roles and "admin" not in identity.roles and "aurora-current" not in identity.claims.get("account_ids", []):
+        if identity and "customer" in identity.roles and "admin" not in identity.roles and "aurora-current" not in trusted_account_ids(identity):
             return []
         return [
             BankAccount(
@@ -67,7 +67,7 @@ class AccountService:
         ]
 
     def list_connected_digital_asset_balances(self, identity: Identity | None = None) -> list[ConnectedDigitalAssetBalance]:
-        if identity and "customer" in identity.roles and "admin" not in identity.roles and "aurora-current" not in identity.claims.get("account_ids", []):
+        if identity and "customer" in identity.roles and "admin" not in identity.roles and "aurora-current" not in trusted_account_ids(identity):
             return []
         return [
             ConnectedDigitalAssetBalance(
