@@ -44,11 +44,11 @@ jobs:
           curl --fail --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8181/api/health
       - name: Execute browser Authorization Code + PKCE and RBAC tests
         run: |
-          docker run --rm --network host \
+          docker run --rm --network aurora-iam-${GITHUB_RUN_ID}_iam \
             -e AURORA_KEYCLOAK_ADMIN_USERNAME \
             -e AURORA_KEYCLOAK_ADMIN_PASSWORD \
-            -e KEYCLOAK_BASE=http://127.0.0.1:8180 \
-            -e BACKEND_BASE=http://127.0.0.1:8181 \
+            -e KEYCLOAK_BASE=http://keycloak:8080 \
+            -e BACKEND_BASE=http://backend-iam:8000 \
             -v "$GITHUB_WORKSPACE/infra/iam:/work/infra/iam:ro" \
             mcr.microsoft.com/playwright:v1.58.2-noble \
             bash -euc 'npm install --prefix /tmp/iam-playwright --no-save playwright@1.58.2 && NODE_PATH=/tmp/iam-playwright/node_modules node -e "require.resolve(\"playwright\")" && NODE_PATH=/tmp/iam-playwright/node_modules node /work/infra/iam/browser_oidc_test.cjs'
