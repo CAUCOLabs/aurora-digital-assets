@@ -65,9 +65,22 @@ This is an explicit local-test compatibility mode, not a production default.
 Denied admin authorization attempts are recorded with the verified token
 subject and a correlation identifier. Passwords, access tokens, refresh
 tokens, TOTP secrets and code verifiers are never written to audit events.
-Keycloak access tokens expire after five minutes in the test realm, and
-logout removes the browser session-scoped token. Refresh-token rotation,
-production session cookies, back-channel logout, recovery/reset assurance,
+Keycloak access tokens expire after five minutes in the test realm. Refresh
+tokens are rotated with zero reuse (`revokeRefreshToken=true` and
+`refreshTokenMaxReuse=0`); a reused or logged-out refresh token is rejected by
+Keycloak. SSO sessions idle out after 30 minutes and have a one-hour maximum
+lifespan. The frontend stores access tokens only in `sessionStorage`, clears
+them on an API 401, and emits a session-expired event for the UI.
+
+Logout revokes the refresh-token/session at Keycloak. Previously issued JWT
+access tokens are self-contained and remain valid at the backend until their
+five-minute `exp` unless the backend adds an external denylist; this is the
+measured revocation window and is not immediate access-token revocation.
+The backend caches JWKS for five minutes and forces a refresh when a token's
+`kid` is absent. Unknown keys remain rejected. Old-key acceptance after key
+retirement depends on Keycloak's active key set and token expiry.
+
+Production session cookies, back-channel logout, recovery/reset assurance,
 TLS, network segmentation, rate limiting and immutable audit storage remain
 deployment work for later phases.
 

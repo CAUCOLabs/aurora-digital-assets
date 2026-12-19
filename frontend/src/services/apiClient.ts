@@ -6,6 +6,12 @@ function authorizationHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
+function clearExpiredSession() {
+  sessionStorage.removeItem('aurora_access_token')
+  sessionStorage.removeItem('aurora_oidc_code_verifier')
+  window.dispatchEvent(new CustomEvent('aurora:session-expired'))
+}
+
 export async function postJson<TResponse, TPayload>(
   path: string,
   payload: TPayload,
@@ -20,6 +26,7 @@ export async function postJson<TResponse, TPayload>(
   })
 
   if (!response.ok) {
+    if (response.status === 401) clearExpiredSession()
     throw new Error(
       `Backend request failed with status ${response.status} ${response.statusText}`,
     )
@@ -34,6 +41,7 @@ export async function getJson<TResponse>(path: string): Promise<TResponse> {
   })
 
   if (!response.ok) {
+    if (response.status === 401) clearExpiredSession()
     throw new Error(
       `Backend request failed with status ${response.status} ${response.statusText}`,
     )

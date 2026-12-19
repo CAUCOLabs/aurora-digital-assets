@@ -62,26 +62,18 @@ class OIDCValidator:
 
         try:
             header = jwt.get_unverified_header(token)
-            key = self._get_key(header.get("kid"), force_refresh=False)
             try:
-                claims = jwt.decode(
-                    token,
-                    key,
-                    algorithms=["RS256"],
-                    audience=self.audience,
-                    issuer=self.issuer,
-                    options={"require": ["exp", "iat", "iss", "sub"]},
-                )
+                key = self._get_key(header.get("kid"), force_refresh=False)
             except jwt.PyJWKClientError:
                 key = self._get_key(header.get("kid"), force_refresh=True)
-                claims = jwt.decode(
-                    token,
-                    key,
-                    algorithms=["RS256"],
-                    audience=self.audience,
-                    issuer=self.issuer,
-                    options={"require": ["exp", "iat", "iss", "sub"]},
-                )
+            claims = jwt.decode(
+                token,
+                key,
+                algorithms=["RS256"],
+                audience=self.audience,
+                issuer=self.issuer,
+                options={"require": ["exp", "iat", "iss", "sub"]},
+            )
         except (jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

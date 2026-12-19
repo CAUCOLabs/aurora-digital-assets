@@ -139,6 +139,14 @@ async function exchange(code, verifier) {
   return fetch(kc + '/realms/' + realm + '/protocol/openid-connect/token', {method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:encoded({grant_type:'authorization_code',client_id:'aurora-web',code,redirect_uri:redirect,code_verifier:verifier})});
 }
 
+async function refresh(refreshToken) {
+  return fetch(kc + '/realms/' + realm + '/protocol/openid-connect/token', {method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:encoded({grant_type:'refresh_token',client_id:'aurora-web',refresh_token:refreshToken})});
+}
+
+async function logout(refreshToken) {
+  return fetch(kc + '/realms/' + realm + '/protocol/openid-connect/logout', {method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:encoded({client_id:'aurora-web',refresh_token:refreshToken})});
+}
+
 (async () => {
   if (!admin || !adminPassword) throw Error('ephemeral bootstrap credentials are required');
   const user = await provision(await adminToken());
@@ -181,7 +189,21 @@ async function exchange(code, verifier) {
     if (!validCode) throw Error('positive callback lacked code');
     const valid = await exchange(validCode,validVerifier);
     if (!valid.ok) throw Error('positive exchange HTTP ' + valid.status);
-    const accessToken = (await valid.json()).access_token;
+    const tokenSet = await valid.json();
+    const accessToken = tokenSet.access_token;
+    if (!tokenSet.refresh_token) throw Error('authorization response lacked refresh token');
+    const rotated = await refresh(tokenSet.refresh_token);
+    if (!rotated.ok) throw Error('refresh rotation HTTP ' + rotated.status);
+    const rotatedSet = await rotated.json();
+    if (!rotatedSet.refresh_token || rotatedSet.refresh_token === tokenSet.refresh_token) throw Error('refresh token was not rotated');
+    const reused = await refresh(tokenSet.refresh_token);
+    if (reused.status !== 400) throw Error('reused refresh token returned HTTP ' + reused.status);
+    console.log('PASS refresh token rotation and reuse rejection');
+    const logoutResponse = await logout(rotatedSet.refresh_token);
+    if (!logoutResponse.ok) throw Error('Keycloak logout HTTP ' + logoutResponse.status);
+    const afterLogout = await refresh(rotatedSet.refresh_token);
+    if (afterLogout.status !== 400) throw Error('refresh token survived logout with HTTP ' + afterLogout.status);
+    console.log('PASS Keycloak logout revoked refresh token');
     const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
     console.log('OIDC assurance:', JSON.stringify({
       amr: claims.amr ?? null,

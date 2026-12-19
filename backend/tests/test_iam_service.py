@@ -114,6 +114,18 @@ class IAMValidationTests(unittest.TestCase):
             self.validate(token)
         self.assertEqual(error.exception.status_code, 401)
 
+    def test_expired_access_token_rejected(self):
+        with self.assertRaises(HTTPException) as error:
+            self.validate(self.token(exp=int(time.time()) - 1))
+        self.assertEqual(error.exception.status_code, 401)
+
+    def test_unknown_signing_key_forces_jwks_refresh(self):
+        validator = OIDCValidator()
+        responses = [FakeResponse({"keys": []}), FakeResponse({"keys": [self.jwk]})]
+        with patch("app.services.iam_service.urlopen", side_effect=responses) as fetch:
+            self.assertIn("admin", validator.validate(self.token()).roles)
+            self.assertEqual(fetch.call_count, 2)
+
     def test_missing_bearer_is_unauthorized_when_enabled(self):
         with self.assertRaises(HTTPException) as error:
             current_identity(None)

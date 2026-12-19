@@ -20,6 +20,16 @@ export function saveAccessToken(token: string) {
   sessionStorage.setItem(tokenKey, token)
 }
 
+export function accessTokenExpired(token = sessionStorage.getItem(tokenKey)): boolean {
+  if (!token) return true
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+    return typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)
+  } catch {
+    return true
+  }
+}
+
 export function clearAccessToken() {
   sessionStorage.removeItem(tokenKey)
   sessionStorage.removeItem(verifierKey)

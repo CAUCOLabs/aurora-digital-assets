@@ -3,6 +3,10 @@
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 300,
+  "refreshTokenMaxReuse": 0,
+  "revokeRefreshToken": true,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 3600,
   "roles": {
     "realm": [
       {
