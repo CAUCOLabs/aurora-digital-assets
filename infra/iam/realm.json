@@ -5,32 +5,106 @@
   "accessTokenLifespan": 300,
   "roles": {
     "realm": [
-      {"name": "customer", "description": "Synthetic customer access"},
-      {"name": "reviewer", "description": "Synthetic review access"},
-      {"name": "auditor", "description": "Synthetic audit read access"},
-      {"name": "admin", "description": "Synthetic local administration"}
+      {
+        "name": "customer",
+        "description": "Synthetic customer access"
+      },
+      {
+        "name": "reviewer",
+        "description": "Synthetic review access"
+      },
+      {
+        "name": "auditor",
+        "description": "Synthetic audit read access"
+      },
+      {
+        "name": "admin",
+        "description": "Synthetic local administration"
+      }
     ]
   },
-  "clients": [{
-    "clientId": "aurora-web",
-    "name": "Aurora local web client",
-    "publicClient": true,
-    "protocol": "openid-connect",
-    "standardFlowEnabled": true,
-    "directAccessGrantsEnabled": false,
-    "serviceAccountsEnabled": false,
-    "redirectUris": ["http://127.0.0.1:8799/callback", "http://localhost:8799/callback"],
-    "webOrigins": ["http://127.0.0.1:8080", "http://localhost:8080"],
-    "attributes": {"pkce.code.challenge.method": "S256"},
-    "protocolMappers": [{
-      "name": "aurora-api-audience",
+  "clients": [
+    {
+      "clientId": "aurora-web",
+      "name": "Aurora local web client",
+      "publicClient": true,
       "protocol": "openid-connect",
-      "protocolMapper": "oidc-audience-mapper",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:8799/callback",
+        "http://localhost:8799/callback"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:8080",
+        "http://localhost:8080"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "aurora-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "aurora-web",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "aurora-authentication-methods",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-amr-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    {
+      "alias": "aurora-password-amr",
       "config": {
-        "included.client.audience": "aurora-web",
-        "access.token.claim": "true",
-        "id.token.claim": "false"
+        "default.reference.value": "pwd",
+        "default.reference.maxAge": "300"
       }
-    }]
-  }]
+    },
+    {
+      "alias": "aurora-otp-amr",
+      "config": {
+        "default.reference.value": "otp",
+        "default.reference.maxAge": "300"
+      }
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "aurora-browser",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "authenticatorConfig": "aurora-password-amr",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorConfig": "aurora-otp-amr",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "authenticatorFlow": false
+        }
+      ]
+    }
+  ],
+  "browserFlow": "aurora-browser"
 }

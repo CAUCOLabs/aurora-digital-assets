@@ -73,10 +73,10 @@ async function closeCallback(listener) {
 }
 
 async function formError(page) {
-  const error = page.locator('#input-error, .alert-error, .kc-feedback-text, [role="alert"]');
+  const error = page.locator('#input-error:visible, .alert-error:visible, .pf-m-danger:visible, .pf-m-error:visible, [aria-invalid="true"] ~ .kc-feedback-text:visible');
   if (!await error.count()) return null;
   const text = (await error.first().innerText()).trim();
-  return text || 'Keycloak authentication form error';
+  return text || null;
 }
 
 async function waitForStage(page, selector, name) {
@@ -101,20 +101,31 @@ async function authenticate(page, user, verifier, forceLogin = false) {
   await page.locator('input[name="password"]').fill(user.password);
   await page.locator('button[type="submit"], input[type="submit"]').first().click();
   await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
-  if (!user.totpSecret && await waitForStage(page, 'input[name="totpSecret"]', 'TOTP enrollment')) {
-    user.totpSecret = await page.locator('input[name="totpSecret"]').inputValue();
+  if (!user.totpSecret && await waitForStage(page, 'input[name="totp"]', 'TOTP enrollment')) {
+    await page.locator('#mode-manual').click();
+    await page.locator('#kc-totp-secret-key').waitFor({state:'visible', timeout});
+    user.totpSecret = (await page.locator('#kc-totp-secret-key').textContent()).trim();
     if (!user.totpSecret) throw Error('Keycloak TOTP enrollment did not expose a secret');
     const label = page.locator('input[name="userLabel"]');
     if (await label.count()) await label.fill('Aurora browser integration');
-    await page.locator('input[name="totp"]').fill(totp(user.totpSecret));
+    user.lastOtpStep = Math.floor(Date.now() / 30000);
+    await page.locator('input[name="totp"]').fill(
+      totp(user.totpSecret, user.lastOtpStep * 30000)
+    );
     await page.locator('button[type="submit"], input[type="submit"]').first().click();
     await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
     const enrollmentError = await formError(page);
     if (enrollmentError) throw Error(`Keycloak TOTP enrollment failed: ${enrollmentError}`);
     console.log('PASS real Keycloak TOTP enrollment confirmed');
   }
-  if (user.totpSecret && await waitForStage(page, 'input[name="otp"]', 'OTP challenge')) {
-    await page.locator('input[name="otp"]').fill(totp(user.totpSecret));
+  else if (user.totpSecret && await waitForStage(page, 'input[name="otp"]', 'OTP challenge')) {
+    while (Math.floor(Date.now() / 30000) <= user.lastOtpStep) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    user.lastOtpStep = Math.floor(Date.now() / 30000);
+    await page.locator('input[name="otp"]').fill(
+      totp(user.totpSecret, user.lastOtpStep * 30000)
+    );
     await page.locator('button[type="submit"], input[type="submit"]').first().click();
     await page.waitForLoadState('domcontentloaded', {timeout}).catch(() => {});
     const otpError = await formError(page);
@@ -137,8 +148,33 @@ async function exchange(code, verifier) {
   let listener = callback();
   await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
   try {
+    const enrollmentVerifier = makeVerifier();
+    const enrollmentState = await authenticate(page,user,enrollmentVerifier);
+    const enrollmentCallback = await waitForCallback(listener);
+
+    if (enrollmentCallback.searchParams.get('state') !== enrollmentState)
+      throw Error('enrollment callback state mismatch');
+
+    const enrollmentCode = enrollmentCallback.searchParams.get('code');
+    if (!enrollmentCode) throw Error('enrollment callback lacked code');
+
+    const enrollment = await exchange(enrollmentCode,enrollmentVerifier);
+    if (!enrollment.ok)
+      throw Error('enrollment exchange HTTP ' + enrollment.status);
+
+    await closeCallback(listener);
+    await context.close();
+
+    listener = callback();
+    await new Promise((resolve,reject) =>
+      listener.server.listen(8799,'127.0.0.1',(e) =>
+        e ? reject(e) : resolve()));
+
+    const mfaContext = await browser.newContext();
+    const mfaPage = await mfaContext.newPage();
+
     const validVerifier = makeVerifier();
-    const validState = await authenticate(page,user,validVerifier);
+    const validState = await authenticate(mfaPage,user,validVerifier,true);
     const validCallback = await waitForCallback(listener);
     if (validCallback.searchParams.get('state') !== validState) throw Error('positive callback state mismatch');
     const validCode = validCallback.searchParams.get('code');
@@ -146,8 +182,14 @@ async function exchange(code, verifier) {
     const valid = await exchange(validCode,validVerifier);
     if (!valid.ok) throw Error('positive exchange HTTP ' + valid.status);
     const accessToken = (await valid.json()).access_token;
+    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
+    console.log('OIDC assurance:', JSON.stringify({
+      amr: claims.amr ?? null,
+      acr: claims.acr ?? null,
+      roles: claims.realm_access?.roles ?? []
+    }));
     const protectedResponse = await fetch(api + '/api/admin/demo/status',{headers:{authorization:'Bearer ' + accessToken}});
-    if (protectedResponse.status !== 200) throw Error('protected endpoint HTTP ' + protectedResponse.status);
+    if (protectedResponse.status !== 200) throw Error('protected endpoint HTTP ' + protectedResponse.status + ': ' + await protectedResponse.text());
     console.log('PASS positive PKCE exchange and protected endpoint HTTP 200');
     await closeCallback(listener);
     listener = callback();
