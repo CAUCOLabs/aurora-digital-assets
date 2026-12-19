@@ -19,3 +19,13 @@ The browser architecture uses Authorization Code + PKCE and session-scoped
 storage; long-lived tokens are not placed in localStorage. Production TLS,
 refresh-token rotation policy, external session management and recovery
 controls remain deployment decisions for later phases.
+
+Run the Docker-backed Phase 05-B smoke integration from a host terminal with:
+
+```sh
+bash infra/iam/run_phase05b_host.sh
+```
+
+It uses disposable credentials, performs real browser TOTP enrollment and
+authentication, checks the protected admin endpoint and unauthenticated
+rejection, then removes the isolated Compose project and volume.

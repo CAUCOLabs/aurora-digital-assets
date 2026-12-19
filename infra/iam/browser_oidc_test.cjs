@@ -13,6 +13,16 @@ const encoded = (v) => new URLSearchParams(v);
 const random = (n) => crypto.randomBytes(n || 24).toString('base64url');
 const makeVerifier = () => random(32);
 const makeChallenge = (v) => crypto.createHash('sha256').update(v).digest('base64url');
+const totp = (secret, now = Date.now()) => {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = secret.replace(/=+$/,'').toUpperCase().split('').map((c) => alphabet.indexOf(c).toString(2).padStart(5,'0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const counter = Math.floor(now / 1000 / 30);
+  const counterBuffer = Buffer.alloc(8); counterBuffer.writeBigUInt64BE(BigInt(counter));
+  const digest = crypto.createHmac('sha1', key).update(counterBuffer).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
+};
 
 async function adminToken() {
   let r;
@@ -26,7 +36,7 @@ async function adminToken() {
 async function provision(token) {
   const username = 'browser-admin-' + random(6);
   const password = random(18);
-  const user = {username, email:username + '@example.invalid', firstName:'Aurora', lastName:'Integration', enabled:true, emailVerified:true, credentials:[{type:'password',value:password,temporary:false}]};
+  const user = {username, email:username + '@example.invalid', firstName:'Aurora', lastName:'Integration', enabled:true, emailVerified:true, requiredActions:['CONFIGURE_TOTP'], credentials:[{type:'password',value:password,temporary:false}]};
   const create = await fetch(kc + '/admin/realms/' + realm + '/users', {method:'POST',headers:{'content-type':'application/json',authorization:'Bearer ' + token},body:JSON.stringify(user)});
   if (create.status !== 201) throw Error('user creation HTTP ' + create.status);
   const lookup = await fetch(kc + '/admin/realms/' + realm + '/users?username=' + encodeURIComponent(username), {headers:{authorization:'Bearer ' + token}});
@@ -57,6 +67,19 @@ async function authenticate(page, user, verifier, forceLogin = false) {
   await page.locator('input[name="username"]').fill(user.username);
   await page.locator('input[name="password"]').fill(user.password);
   await page.locator('button[type="submit"], input[type="submit"]').first().click();
+  if (!user.totpSecret && await page.locator('input[name="totpSecret"]').count()) {
+    user.totpSecret = await page.locator('input[name="totpSecret"]').inputValue();
+    if (!user.totpSecret) throw Error('Keycloak TOTP enrollment did not expose a secret');
+    const label = page.locator('input[name="userLabel"]');
+    if (await label.count()) await label.fill('Aurora browser integration');
+    await page.locator('input[name="totp"]').fill(totp(user.totpSecret));
+    await page.locator('button[type="submit"], input[type="submit"]').first().click();
+    console.log('PASS real Keycloak TOTP enrollment completed');
+  }
+  if (user.totpSecret && await page.locator('input[name="otp"]').count()) {
+    await page.locator('input[name="otp"]').fill(totp(user.totpSecret));
+    await page.locator('button[type="submit"], input[type="submit"]').first().click();
+  }
   return state;
 }
 
