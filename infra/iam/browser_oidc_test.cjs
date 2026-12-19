@@ -46,17 +46,23 @@ function tokenKid(token) {
   return JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()).kid;
 }
 
-async function rotateSigningKey(token) {
+async function rotateSigningKey(token, originalKid) {
   const realmResponse = await adminJson(token, '/admin/realms/' + realm);
   if (!realmResponse.ok) throw Error('realm metadata HTTP ' + realmResponse.status);
   const realmData = await realmResponse.json();
-  const componentsResponse = await adminJson(token, '/admin/realms/' + realm + '/components?parent=' + encodeURIComponent(realmData.id));
-  if (!componentsResponse.ok) throw Error('key provider listing HTTP ' + componentsResponse.status);
-  const before = await componentsResponse.json();
-  const oldProvider = before.find((item) => item.providerType === 'org.keycloak.keys.KeyProvider' && item.providerId === 'rsa-generated' && item.config?.enabled?.[0] === 'true');
+  const keysResponse = await adminJson(token, '/admin/realms/' + realm + '/keys');
+  if (!keysResponse.ok) throw Error('realm keys listing HTTP ' + keysResponse.status);
+  const keyMetadata = (await keysResponse.json()).keys?.find((key) => key.kid === originalKid);
+  if (!keyMetadata?.providerId) throw Error('original signing key provider ID was not present in realm keys metadata');
+  const oldProviderResponse = await adminJson(token, '/admin/realms/' + realm + '/components/' + encodeURIComponent(keyMetadata.providerId));
+  if (!oldProviderResponse.ok) throw Error('original signing key component HTTP ' + oldProviderResponse.status);
+  const oldProvider = await oldProviderResponse.json();
+  if (oldProvider.id !== keyMetadata.providerId) throw Error('signing key component correlation mismatch');
   const create = await adminJson(token, '/admin/realms/' + realm + '/components', {method:'POST', body:JSON.stringify({name:'phase05c-rotation',providerId:'rsa-generated',providerType:'org.keycloak.keys.KeyProvider',parentId:realmData.id,config:{priority:['101'],enabled:['true'],active:['true'],keySize:['2048']}})});
   if (create.status !== 201) throw Error('signing key rotation create HTTP ' + create.status);
-  return {oldProvider, realmData};
+  const createdId = create.headers.get('location')?.split('/').pop();
+  if (createdId && createdId === oldProvider.id) throw Error('signing key rotation selected the original provider');
+  return {oldProvider, realmData, originalKid};
 }
 
 async function retireSigningKey(token, provider) {
@@ -224,7 +230,7 @@ async function logout(refreshToken) {
     const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
     const bearer = {headers:{authorization:'Bearer ' + accessToken}};
     const originalKid = tokenKid(accessToken);
-    const rotation = await rotateSigningKey(bootstrapToken);
+    const rotation = await rotateSigningKey(bootstrapToken, originalKid);
     let rotatedSet;
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const candidate = await refresh(tokenSet.refresh_token);
