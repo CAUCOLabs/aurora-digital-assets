@@ -71,6 +71,33 @@ production session cookies, back-channel logout, recovery/reset assurance,
 TLS, network segmentation, rate limiting and immutable audit storage remain
 deployment work for later phases.
 
+## Phase 05-B authorization matrix
+
+When `AURORA_IAM_ENABLED=1`, `/api/health` is the only public API endpoint.
+All other API requests require a validated Bearer token. The backend derives
+the subject and roles from the verified Keycloak token; client-supplied actor
+identifiers and MFA flags are not authorization inputs.
+
+| Surface | Allowed roles | Additional control |
+| --- | --- | --- |
+| Accounts, digital assets, custody, payments, buy/sell, withdrawals | customer, admin | customer resources must be scoped to the validated subject |
+| Reports, review cases, audit events, evidence packages, risk operations, financial crime, compliance | reviewer, auditor, admin | least-privilege read/write policy per operation |
+| Administrative, API security, infrastructure security | admin | IdP-derived `amr` must contain `otp`, `totp`, or `mfa` |
+| Health | public | no customer or operational data |
+
+Legacy `/api/auth/*` endpoints are not an authentication bypass when IAM is
+enabled. They remain available only for the documented local prototype mode
+with IAM disabled. The middleware is deny-by-default for unlisted API paths.
+
+The implemented MFA gate consumes only Keycloak-issued authentication-method
+evidence (`amr`). A client-provided `mfa`, `auth_level`, or actor field cannot
+satisfy it. Real Keycloak TOTP enrollment and browser enforcement remain a
+validation item until the Docker-backed Phase 05-B integration job is run.
+
+Residual limitations: TLS, production IdP hardening, refresh-token rotation,
+and a complete per-resource customer-to-subject mapping are outside this
+local phase and are not production certification.
+
 ## Reproduction
 
 ```sh

@@ -76,6 +76,15 @@ class IAMValidationTests(unittest.TestCase):
     def test_valid_admin_token(self):
         self.assertIn("admin", self.validate(self.token()).roles)
 
+    def test_mfa_requires_idp_amr_evidence(self):
+        self.assertFalse(self.validate(self.token()).mfa_satisfied)
+        self.assertTrue(self.validate(self.token(amr=["pwd", "otp"])).mfa_satisfied)
+        self.assertTrue(self.validate(self.token(amr="totp")).mfa_satisfied)
+
+    def test_client_supplied_mfa_boolean_is_ignored(self):
+        identity = self.validate(self.token(mfa=True, auth_level="mfa"))
+        self.assertFalse(identity.mfa_satisfied)
+
     def test_missing_or_malformed_tokens_rejected(self):
         for token in ("", "not-a-jwt"):
             with self.assertRaises(HTTPException) as error:

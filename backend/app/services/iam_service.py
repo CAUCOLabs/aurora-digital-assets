@@ -21,6 +21,14 @@ class Identity:
     roles: frozenset[str]
     claims: dict
 
+    @property
+    def mfa_satisfied(self) -> bool:
+        """Return only IdP-authenticated MFA evidence; never a client flag."""
+        amr = self.claims.get("amr", [])
+        if isinstance(amr, str):
+            amr = [amr]
+        return any(str(method).lower() in {"otp", "totp", "mfa"} for method in amr)
+
 
 class OIDCValidator:
     def __init__(self) -> None:
@@ -141,3 +149,17 @@ def require_admin(identity: Identity = Depends(current_identity)) -> Identity:
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
     return identity
+
+
+def require_roles(*allowed_roles: str, require_mfa: bool = False):
+    """Build a deny-by-default dependency for an explicit authorization set."""
+    allowed = frozenset(allowed_roles)
+
+    def dependency(identity: Identity = Depends(current_identity)) -> Identity:
+        if not (identity.roles & allowed):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
+        if require_mfa and not identity.mfa_satisfied:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="MFA required")
+        return identity
+
+    return dependency

@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from app.api.routes.accounts import router as accounts_router
 from app.api.routes.agent_abuse_detection import (
@@ -78,6 +78,23 @@ from app.core.storage_config import get_storage_backend
 from app.db.postgresql_startup import validate_postgresql_startup
 from app.db.database import initialize_database
 from app.storage.sqlite_store import init_db
+from app.services.iam_service import validator
+
+
+PUBLIC_IAM_PATHS = {"/api/health"}
+CUSTOMER_PATHS = ("/api/accounts", "/api/assets", "/api/digital-assets", "/api/custody", "/api/payments", "/api/buy-sell", "/api/withdrawals")
+STAFF_PATHS = ("/api/reports", "/api/review-cases", "/api/audit-events", "/api/evidence-packages", "/api/risk-operations", "/api/financial-crime", "/api/compliance-intelligence")
+ADMIN_PATHS = ("/api/admin/", "/api/api-security", "/api/infrastructure-security")
+
+
+def _required_roles(path: str) -> frozenset[str]:
+    if path.startswith(ADMIN_PATHS):
+        return frozenset({"admin"})
+    if path.startswith(STAFF_PATHS):
+        return frozenset({"reviewer", "auditor", "admin"})
+    if path.startswith(CUSTOMER_PATHS):
+        return frozenset({"customer", "admin"})
+    return frozenset({"customer", "reviewer", "auditor", "admin"})
 
 
 @asynccontextmanager
@@ -175,6 +192,18 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Apply browser-facing defense-in-depth headers to every API response."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        if validator.enabled and request.url.path.startswith("/api/") and request.url.path not in PUBLIC_IAM_PATHS:
+            credentials = request.headers.get("authorization", "")
+            if not credentials.lower().startswith("bearer "):
+                return JSONResponse({"detail": "Bearer access token required"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+            try:
+                identity = validator.validate(credentials[7:].strip())
+            except Exception:
+                return JSONResponse({"detail": "Invalid access token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+            if not identity.roles.intersection(_required_roles(request.url.path)):
+                return JSONResponse({"detail": "Insufficient role"}, status_code=403)
+            if request.url.path.startswith(ADMIN_PATHS) and not identity.mfa_satisfied:
+                return JSONResponse({"detail": "MFA required"}, status_code=403)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
