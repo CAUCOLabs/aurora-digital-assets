@@ -65,7 +65,8 @@ This is an explicit local-test compatibility mode, not a production default.
 Denied admin authorization attempts are recorded with the verified token
 subject and a correlation identifier. Passwords, access tokens, refresh
 tokens, TOTP secrets and code verifiers are never written to audit events.
-Keycloak access tokens expire after five minutes in the test realm. Refresh
+Keycloak access tokens expire after ten seconds in the isolated Phase 05-C
+test realm (the production-oriented baseline remains five minutes). Refresh
 tokens are rotated with zero reuse (`revokeRefreshToken=true` and
 `refreshTokenMaxReuse=0`); a reused or logged-out refresh token is rejected by
 Keycloak. SSO sessions idle out after 30 minutes and have a one-hour maximum
