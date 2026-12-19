@@ -163,3 +163,14 @@ def require_roles(*allowed_roles: str, require_mfa: bool = False):
         return identity
 
     return dependency
+
+
+def require_customer_owner(customer_id: str, identity: Identity = Depends(current_identity)) -> Identity:
+    """Authorize a resource only when its server-side customer binding matches."""
+    if "admin" in identity.roles:
+        return identity
+    if "customer" not in identity.roles:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer role required")
+    if identity.claims.get("customer_id") != customer_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Resource ownership required")
+    return identity

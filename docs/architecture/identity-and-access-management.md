@@ -85,6 +85,23 @@ identifiers and MFA flags are not authorization inputs.
 | Administrative, API security, infrastructure security | admin | IdP-derived `amr` must contain `otp`, `totp`, or `mfa` |
 | Health | public | no customer or operational data |
 
+The complete mounted endpoint policy is explicit: customer surfaces are
+`accounts`, `digital-assets`, `custody`, `payments`, and `withdrawals`; staff
+surfaces are `reports`, `review-cases`, `audit-events`, `evidence-packages`,
+`financial-crime`, `compliance-intelligence`, `risk-operations`, and the
+agent/governance review surfaces; administrative surfaces are `admin/demo`,
+`api-security`, `infrastructure-security`, `secret-exposure-guard`, and
+software-delivery trust. `/api/auth/*` is explicitly denied when IAM is on.
+Any `/api` path not in the policy is denied rather than inheriting a broad
+authenticated-role default.
+
+Customer resource access requires a verified token `customer_id` or
+`account_ids` binding. The backend never accepts a request-body owner or
+customer identifier as proof of ownership. A customer without an established
+server-side binding receives no resources and receives 403 for direct resource
+access. Admin access is separately MFA-gated and is the only staff role that
+can bypass customer ownership for operational support.
+
 Legacy `/api/auth/*` endpoints are not an authentication bypass when IAM is
 enabled. They remain available only for the documented local prototype mode
 with IAM disabled. The middleware is deny-by-default for unlisted API paths.

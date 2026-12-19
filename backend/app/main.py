@@ -81,20 +81,59 @@ from app.storage.sqlite_store import init_db
 from app.services.iam_service import validator
 
 
-PUBLIC_IAM_PATHS = {"/api/health"}
-CUSTOMER_PATHS = ("/api/accounts", "/api/assets", "/api/digital-assets", "/api/custody", "/api/payments", "/api/buy-sell", "/api/withdrawals")
-STAFF_PATHS = ("/api/reports", "/api/review-cases", "/api/audit-events", "/api/evidence-packages", "/api/risk-operations", "/api/financial-crime", "/api/compliance-intelligence")
-ADMIN_PATHS = ("/api/admin/", "/api/api-security", "/api/infrastructure-security")
+PUBLIC_IAM_PATHS = {("GET", "/api/health")}
+
+# Every mounted API surface is listed here. Unlisted paths are denied when IAM
+# is enabled; this prevents a newly mounted endpoint from silently becoming
+# accessible to every authenticated role.
+ENDPOINT_POLICY = {
+    "/api/accounts": {"customer", "admin"},
+    "/api/digital-assets": {"customer", "admin"},
+    "/api/custody": {"customer", "admin"},
+    "/api/payments": {"customer", "admin"},
+    "/api/withdrawals": {"customer", "admin"},
+    "/api/bank-access": {"customer", "reviewer", "admin"},
+    "/api/bank-staff": {"reviewer", "admin"},
+    "/api/bank-staff/customer-access": {"reviewer", "admin"},
+    "/api/reports": {"customer", "reviewer", "auditor", "admin"},
+    "/api/review-cases": {"reviewer", "admin"},
+    "/api/audit-events": {"auditor", "admin"},
+    "/api/evidence-packages": {"reviewer", "auditor", "admin"},
+    "/api/financial-crime": {"reviewer", "auditor", "admin"},
+    "/api/compliance-intelligence": {"reviewer", "auditor", "admin"},
+    "/api/risk-operations": {"reviewer", "auditor", "admin"},
+    "/api/operational-resilience": {"reviewer", "auditor", "admin"},
+    "/api/human-approval-integrity": {"reviewer", "admin"},
+    "/api/sensitive-approval": {"reviewer", "admin"},
+    "/api/agent-registry": {"reviewer", "admin"},
+    "/api/agent-passports": {"reviewer", "admin"},
+    "/api/agent-actions": {"reviewer", "admin"},
+    "/api/agent-permissions": {"reviewer", "admin"},
+    "/api/agent-policy-engine": {"reviewer", "admin"},
+    "/api/agent-revocation": {"reviewer", "admin"},
+    "/api/agent-identity-governance": {"reviewer", "admin"},
+    "/api/agent-abuse-detection": {"reviewer", "admin"},
+    "/api/agent-sensitive-action-guard": {"reviewer", "admin"},
+    "/api/ai-threat-defense": {"reviewer", "admin"},
+    "/api/asset-rail-governance": {"reviewer", "admin"},
+    "/api/api-security": {"admin"},
+    "/api/infrastructure-security": {"admin"},
+    "/api/crypto-agility": {"reviewer", "admin"},
+    "/api/cloud-kubernetes-guardrails": {"reviewer", "admin"},
+    "/api/custodian-integration-guardrails": {"reviewer", "admin"},
+    "/api/external-partner-agent-readiness": {"reviewer", "admin"},
+    "/api/secret-exposure-guard": {"admin"},
+    "/api/admin/demo": {"admin"},
+    "/api/auth": set(),
+    "/api/software-delivery-trust": {"admin"},
+}
 
 
-def _required_roles(path: str) -> frozenset[str]:
-    if path.startswith(ADMIN_PATHS):
-        return frozenset({"admin"})
-    if path.startswith(STAFF_PATHS):
-        return frozenset({"reviewer", "auditor", "admin"})
-    if path.startswith(CUSTOMER_PATHS):
-        return frozenset({"customer", "admin"})
-    return frozenset({"customer", "reviewer", "auditor", "admin"})
+def _required_roles(path: str) -> frozenset[str] | None:
+    matches = [prefix for prefix in ENDPOINT_POLICY if path == prefix or path.startswith(prefix + "/")]
+    if not matches:
+        return None
+    return frozenset(ENDPOINT_POLICY[max(matches, key=len)])
 
 
 @asynccontextmanager
@@ -192,7 +231,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Apply browser-facing defense-in-depth headers to every API response."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
-        if validator.enabled and request.url.path.startswith("/api/") and request.url.path not in PUBLIC_IAM_PATHS:
+        if validator.enabled and request.url.path.startswith("/api/") and (request.method, request.url.path) not in PUBLIC_IAM_PATHS:
             credentials = request.headers.get("authorization", "")
             if not credentials.lower().startswith("bearer "):
                 return JSONResponse({"detail": "Bearer access token required"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
@@ -200,9 +239,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 identity = validator.validate(credentials[7:].strip())
             except Exception:
                 return JSONResponse({"detail": "Invalid access token"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-            if not identity.roles.intersection(_required_roles(request.url.path)):
+            required_roles = _required_roles(request.url.path)
+            if required_roles is None or not identity.roles.intersection(required_roles):
                 return JSONResponse({"detail": "Insufficient role"}, status_code=403)
-            if request.url.path.startswith(ADMIN_PATHS) and not identity.mfa_satisfied:
+            if required_roles == {"admin"} and not identity.mfa_satisfied:
                 return JSONResponse({"detail": "MFA required"}, status_code=403)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
