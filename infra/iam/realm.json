@@ -2,7 +2,7 @@
   "realm": "aurora",
   "enabled": true,
   "sslRequired": "none",
-  "accessTokenLifespan": 300,
+  "accessTokenLifespan": 10,
   "refreshTokenMaxReuse": 0,
   "revokeRefreshToken": true,
   "ssoSessionIdleTimeout": 1800,

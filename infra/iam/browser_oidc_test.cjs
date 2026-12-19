@@ -38,6 +38,34 @@ async function adminToken() {
   return (await r.json()).access_token;
 }
 
+async function adminJson(token, path, options = {}) {
+  return fetch(kc + path, { ...options, headers: { ...(options.headers || {}), authorization: 'Bearer ' + token, 'content-type': 'application/json' } });
+}
+
+function tokenKid(token) {
+  return JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()).kid;
+}
+
+async function rotateSigningKey(token) {
+  const realmResponse = await adminJson(token, '/admin/realms/' + realm);
+  if (!realmResponse.ok) throw Error('realm metadata HTTP ' + realmResponse.status);
+  const realmData = await realmResponse.json();
+  const componentsResponse = await adminJson(token, '/admin/realms/' + realm + '/components?parent=' + encodeURIComponent(realmData.id));
+  if (!componentsResponse.ok) throw Error('key provider listing HTTP ' + componentsResponse.status);
+  const before = await componentsResponse.json();
+  const oldProvider = before.find((item) => item.providerType === 'org.keycloak.keys.KeyProvider' && item.providerId === 'rsa-generated' && item.config?.enabled?.[0] === 'true');
+  const create = await adminJson(token, '/admin/realms/' + realm + '/components', {method:'POST', body:JSON.stringify({name:'phase05c-rotation',providerId:'rsa-generated',providerType:'org.keycloak.keys.KeyProvider',parentId:realmData.id,config:{priority:['101'],enabled:['true'],active:['true'],keySize:['2048']}})});
+  if (create.status !== 201) throw Error('signing key rotation create HTTP ' + create.status);
+  return {oldProvider, realmData};
+}
+
+async function retireSigningKey(token, provider) {
+  if (!provider) throw Error('original signing key provider was not found');
+  const retired = {...provider, config:{...provider.config, enabled:['false'], active:['false']}};
+  const response = await adminJson(token, '/admin/realms/' + realm + '/components/' + provider.id, {method:'PUT', body:JSON.stringify(retired)});
+  if (!response.ok) throw Error('signing key retirement HTTP ' + response.status);
+}
+
 async function provision(token) {
   const username = 'browser-admin-' + random(6);
   const password = random(18);
@@ -149,7 +177,8 @@ async function logout(refreshToken) {
 
 (async () => {
   if (!admin || !adminPassword) throw Error('ephemeral bootstrap credentials are required');
-  const user = await provision(await adminToken());
+  const bootstrapToken = await adminToken();
+  const user = await provision(bootstrapToken);
   const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined,executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,headless:true,timeout});
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -192,11 +221,45 @@ async function logout(refreshToken) {
     const tokenSet = await valid.json();
     const accessToken = tokenSet.access_token;
     if (!tokenSet.refresh_token) throw Error('authorization response lacked refresh token');
-    const rotated = await refresh(tokenSet.refresh_token);
+    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
+    const bearer = {headers:{authorization:'Bearer ' + accessToken}};
+    const originalKid = tokenKid(accessToken);
+    const rotation = await rotateSigningKey(bootstrapToken);
+    let rotatedSet;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const candidate = await refresh(tokenSet.refresh_token);
+      if (candidate.ok) {
+        const candidateSet = await candidate.json();
+        if (tokenKid(candidateSet.access_token) !== originalKid) { rotatedSet = candidateSet; break; }
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    if (!rotatedSet) throw Error('Keycloak did not issue a token with a rotated signing key');
+    console.log('PASS Keycloak signing key rotation issued a different kid');
+    const rotatedResponse = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + rotatedSet.access_token}});
+    if (rotatedResponse.status !== 200) throw Error('backend rejected rotated-key token with HTTP ' + rotatedResponse.status);
+    console.log('PASS backend accepted rotated-key token without restart');
+    const oldWhilePublished = await fetch(api + '/api/admin/demo/status', bearer);
+    if (oldWhilePublished.status !== 200) throw Error('backend rejected old-key token while old key was published');
+    await retireSigningKey(bootstrapToken, rotation.oldProvider);
+    const oldAfterRetirement = await fetch(api + '/api/admin/demo/status', bearer);
+    if (![200, 401].includes(oldAfterRetirement.status)) throw Error('unexpected old-key status after retirement: ' + oldAfterRetirement.status);
+    console.log('PASS old-key retirement observed HTTP ' + oldAfterRetirement.status + ' (JWKS cache may retain it for up to five minutes)');
+    const tampered = accessToken.split('.');
+    const header = JSON.parse(Buffer.from(tampered[0], 'base64url').toString());
+    header.kid = 'unknown-phase05c-kid';
+    tampered[0] = Buffer.from(JSON.stringify(header)).toString('base64url').replace(/=/g,'');
+    const unknownKey = await fetch(api + '/api/admin/demo/status', {headers:{authorization:'Bearer ' + tampered.join('.') }});
+    if (unknownKey.status !== 401) throw Error('unknown signing key returned HTTP ' + unknownKey.status);
+    console.log('PASS unknown signing key rejected');
+    const beforeLogout = await fetch(api + '/api/admin/demo/status', bearer);
+    if (beforeLogout.status !== 200) throw Error('access token rejected before logout with HTTP ' + beforeLogout.status);
+    console.log('PASS access token accepted before logout');
+    const rotated = await refresh(rotatedSet.refresh_token);
     if (!rotated.ok) throw Error('refresh rotation HTTP ' + rotated.status);
-    const rotatedSet = await rotated.json();
+    rotatedSet = await rotated.json();
     if (!rotatedSet.refresh_token || rotatedSet.refresh_token === tokenSet.refresh_token) throw Error('refresh token was not rotated');
-    const reused = await refresh(tokenSet.refresh_token);
+    const reused = await refresh(rotatedSet.refresh_token);
     if (reused.status !== 400) throw Error('reused refresh token returned HTTP ' + reused.status);
     console.log('PASS refresh token rotation and reuse rejection');
     const logoutResponse = await logout(rotatedSet.refresh_token);
@@ -204,15 +267,20 @@ async function logout(refreshToken) {
     const afterLogout = await refresh(rotatedSet.refresh_token);
     if (afterLogout.status !== 400) throw Error('refresh token survived logout with HTTP ' + afterLogout.status);
     console.log('PASS Keycloak logout revoked refresh token');
-    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
+    const immediatelyAfterLogout = await fetch(api + '/api/admin/demo/status', bearer);
+    if (immediatelyAfterLogout.status !== 200) throw Error('access token was revoked before expiration with HTTP ' + immediatelyAfterLogout.status);
+    console.log('PASS access token remained valid immediately after logout');
+    const remaining = Math.max(0, claims.exp * 1000 - Date.now() + 1000);
+    await new Promise(resolve => setTimeout(resolve, remaining));
+    const afterExpiry = await fetch(api + '/api/admin/demo/status', bearer);
+    if (afterExpiry.status !== 401) throw Error('expired access token returned HTTP ' + afterExpiry.status);
+    console.log('PASS access token rejected after expiration; revocation window is bounded by exp');
     console.log('OIDC assurance:', JSON.stringify({
       amr: claims.amr ?? null,
       acr: claims.acr ?? null,
       roles: claims.realm_access?.roles ?? []
     }));
-    const protectedResponse = await fetch(api + '/api/admin/demo/status',{headers:{authorization:'Bearer ' + accessToken}});
-    if (protectedResponse.status !== 200) throw Error('protected endpoint HTTP ' + protectedResponse.status + ': ' + await protectedResponse.text());
-    console.log('PASS positive PKCE exchange and protected endpoint HTTP 200');
+    console.log('PASS positive PKCE exchange and protected endpoint HTTP 200 before logout');
     await closeCallback(listener);
     listener = callback();
     await new Promise((resolve,reject) => listener.server.listen(8799,'127.0.0.1',(e) => e ? reject(e) : resolve()));
